@@ -238,9 +238,8 @@ enum SignalDisposition {
 
 /// Check the current task for pending signals and deliver one if possible.
 ///
-/// This is called from two places:
-///   1. End of `syscall_dispatch` (syscall return path)
-///   2. `check_resched` (interrupt return path)
+/// `frame` must be one that returns to user mode. This is called on both ways
+/// back there: the end of `syscall_dispatch`, and `sched_iretq_exit`.
 ///
 /// If a signal has a custom handler: pushes a SigFrame on the user stack,
 /// rewrites the frame to jump to the handler, and returns.
@@ -250,12 +249,7 @@ enum SignalDisposition {
 /// If a signal is ignored or is SIGCHLD with default action: clears it.
 ///
 /// This function acquires and releases the scheduler lock internally.
-pub fn deliver_pending_signal(frame: &mut crate::arch::x86_64::syscall::SyscallFrame) {
-    // Only deliver signals when returning to user mode.
-    if frame.cs.trailing_zeros() >= 2 {
-        return;
-    }
-
+pub extern "C" fn deliver_pending_signal(frame: &mut crate::arch::x86_64::syscall::SyscallFrame) {
     loop {
         // Under scheduler lock: find the next deliverable signal and determine disposition.
         let disposition = crate::sched::with_scheduler(|guard| {

@@ -3,8 +3,8 @@
 //! Every task's `saved_rsp` points at an `InterruptFrame` on its kernel stack.
 //! All tasks resume via a single path: load RSP, pop GPRs, `iretq`.
 //!
-//! - **Preempted tasks**: `isr_common` built the frame; `check_resched` swaps
-//!   RSP before the `iretq` at the end of `isr_common`.
+//! - **Preempted tasks**: `isr_common` built the frame, and resumes the one
+//!   that `check_resched` returns.
 //! - **New tasks**: `TaskStack::place_frame` writes a synthetic frame pointing
 //!   at the entry point with interrupts enabled.
 //! - **Cooperative yield**: `yield_now` builds a synthetic frame (resume label
@@ -12,10 +12,12 @@
 //!   task's RSP, and falls into `sched_iretq_exit`.
 
 use core::arch::global_asm;
+use core::mem::offset_of;
 
 use kernel_core::buddy::Order;
 
 use crate::arch::x86_64::gdt::KERNEL_CS;
+use crate::ipc::signal::deliver_pending_signal;
 use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
 use crate::mm::frame;
 
@@ -117,10 +119,20 @@ impl Drop for TaskStack {
     }
 }
 
+// Resumes the task whose InterruptFrame RSP points at. Signals are delivered
+// here, on the stack of the task they are for, because one that ends the task
+// switches away from this stack.
 global_asm!(
     ".align 16",
     ".globl sched_iretq_exit",
     "sched_iretq_exit:",
+    "test byte ptr [rsp + {CS}], 3",
+    "jz .Lrestore_registers",
+    "mov rcx, rsp",
+    "sub rsp, 32", // shadow space
+    "call {deliver_pending_signal}",
+    "add rsp, 32",
+    ".Lrestore_registers:",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -138,6 +150,8 @@ global_asm!(
     "pop rax",
     "add rsp, 16", // skip vector + error_code
     "iretq",
+    CS = const offset_of!(InterruptFrame, cs),
+    deliver_pending_signal = sym deliver_pending_signal,
 );
 
 // yield_now(old_rsp_ptr: *mut u64, new_rsp: u64), MS ABI: rcx, rdx.

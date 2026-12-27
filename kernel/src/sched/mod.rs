@@ -13,10 +13,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use abi::Errno;
 
-use crate::sync::{IrqSpinlock, Once};
+use crate::sync::{InterruptGuard, IrqSpinlock, Once};
 use context::yield_now;
 use process::Task;
-use round_robin::RoundRobinScheduler;
+use round_robin::{PendingSwitch, RoundRobinScheduler};
 
 static SCHEDULER: Once<IrqSpinlock<RoundRobinScheduler>> = Once::new();
 
@@ -85,43 +85,48 @@ pub fn timer_tick() {
     }
 }
 
-/// Called from the `isr_common` exit path (before `iretq`).
+/// Pick the task to resume at the end of an interrupt.
 ///
-/// `interrupted_rsp` points at the `InterruptFrame` on the current kernel stack.
-///
-/// Returns the new task's RSP if a switch should happen, or 0 for no switch.
-/// `isr_common` loads the returned value into RSP and falls into the
-/// pop-registers + `iretq` sequence, resuming the new task.
-#[unsafe(no_mangle)]
+/// Called by `isr_common` with interrupts off and `interrupted_rsp` pointing
+/// at the `InterruptFrame` on the current kernel stack. Returns the RSP of the
+/// frame to resume, which is the same one unless another task takes over.
 pub extern "C" fn check_resched(interrupted_rsp: u64) -> u64 {
     if !NEED_RESCHED.swap(false, Ordering::AcqRel) {
-        // No reschedule needed, but still check signals on return to user mode.
-        maybe_deliver_signals(interrupted_rsp);
-        return 0;
+        return interrupted_rsp;
     }
-    let Some(sched) = SCHEDULER.get() else {
-        maybe_deliver_signals(interrupted_rsp);
-        return 0;
+    let Some(switch) = SCHEDULER
+        .get()
+        .and_then(|sched| sched.lock().switch_to_next())
+    else {
+        return interrupted_rsp;
     };
-    let switch = sched.lock().prepare_switch_preempt(interrupted_rsp);
-    // Scheduler lock is now dropped.
-
-    if let Some((new_rsp, kstack_top, cr3)) = switch {
-        activate_task(kstack_top, cr3);
-        // Check signals on the NEW task's frame before resuming it.
-        maybe_deliver_signals(new_rsp);
-        new_rsp
-    } else {
-        maybe_deliver_signals(interrupted_rsp);
-        0
-    }
+    // SAFETY: interrupts are off, so the task has not moved since it was queued.
+    unsafe { switch.old_rsp_ptr.write(interrupted_rsp) };
+    activate_task(&switch);
+    switch.new_rsp
 }
 
-/// If the frame at `rsp` is returning to user mode, deliver pending signals.
-fn maybe_deliver_signals(rsp: u64) {
-    let frame = unsafe { &mut *(rsp as *mut crate::arch::x86_64::syscall::SyscallFrame) };
-    if frame.cs & 3 != 0 {
-        crate::ipc::signal::deliver_pending_signal(frame);
+/// Switch to the next ready task, unless `prepare` returns false. Returns once
+/// the current task is scheduled again.
+fn switch_task(prepare: impl FnOnce(&mut RoundRobinScheduler) -> bool) {
+    // An interrupt after the scheduler moves on, but before the CPU does, would
+    // save this stack as the next task's.
+    let _interrupts_off = InterruptGuard::new();
+    let Some(sched) = SCHEDULER.get() else {
+        return;
+    };
+    let mut guard = sched.lock();
+    if !prepare(&mut guard) {
+        return;
+    }
+    let switch = guard.switch_to_next();
+    drop(guard);
+
+    if let Some(switch) = switch {
+        activate_task(&switch);
+        // SAFETY: interrupts are off, so the task has not moved since it was
+        // queued, and `new_rsp` is the frame that the next task stopped at.
+        unsafe { yield_now(switch.old_rsp_ptr, switch.new_rsp) };
     }
 }
 
@@ -235,42 +240,27 @@ pub fn exit_current_with_code(code: i32) -> ! {
 /// Returns `Err(NoChildren)` if the caller has no children.
 pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), Errno> {
     loop {
-        let should_block = {
-            let sched = SCHEDULER.get().ok_or(Errno::Io)?;
-            let mut guard = sched.lock();
-
-            let my_id = guard.current_id().ok_or(Errno::Io)?;
-
-            // Try to collect a zombie child.
-            if let Some((tid, status)) = guard.collect_zombie(my_id, child_pid) {
-                return Ok((tid.0, status));
+        let mut outcome = None;
+        switch_task(|sched| {
+            outcome = sched.poll_child(child_pid);
+            let is_waiting = outcome.is_none();
+            if is_waiting {
+                sched.block_current();
             }
-
-            // No zombie — check if we have any children at all.
-            if !guard.has_children(my_id) {
-                return Err(Errno::NoChildren);
-            }
-
-            // Block this task; it will be woken when a child exits.
-            guard.block_current();
-            guard.prepare_switch()
-        };
-
-        if let Some(p) = should_block {
-            activate_task(p.new_kstack_top, p.new_cr3);
-            unsafe { context::yield_now(p.old_rsp_ptr, p.new_rsp) };
-        }
-
-        // After waking: check if we were woken by a signal.
-        let has_signal = SCHEDULER.get().is_some_and(|s| {
-            let mut guard = s.lock();
-            crate::ipc::signal::has_pending_signal_locked(&mut guard)
+            is_waiting
         });
-        if has_signal {
+        if let Some(outcome) = outcome {
+            return outcome;
+        }
+        if has_pending_signal() {
             return Err(Errno::Interrupted);
         }
-        // Otherwise loop to re-check for zombies.
     }
+}
+
+/// Whether a signal is waiting to be delivered to the current task.
+fn has_pending_signal() -> bool {
+    with_scheduler(crate::ipc::signal::has_pending_signal_locked).unwrap_or(false)
 }
 
 /// Block the current task until it is woken, but only if `should_block`
@@ -279,34 +269,18 @@ pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), Errno> {
 /// The condition is checked with the scheduler locked and interrupts off, so
 /// an event cannot arrive between the check and the task being marked Blocked.
 pub fn block_current_if_interruptible(should_block: impl FnOnce() -> bool) -> Result<(), Errno> {
-    let pending = {
-        let Some(sched) = SCHEDULER.get() else {
-            return Ok(());
-        };
-        let mut guard = sched.lock();
-        if !should_block() {
-            return Ok(());
+    let mut has_blocked = false;
+    switch_task(|sched| {
+        has_blocked = should_block();
+        if has_blocked {
+            sched.block_current();
         }
-        guard.block_current();
-        guard.prepare_switch()
-    };
-
-    if let Some(p) = pending {
-        activate_task(p.new_kstack_top, p.new_cr3);
-        unsafe { context::yield_now(p.old_rsp_ptr, p.new_rsp) };
-    }
-
-    // After waking: check if we were woken by a signal.
-    let has_signal = SCHEDULER.get().is_some_and(|s| {
-        let mut guard = s.lock();
-        crate::ipc::signal::has_pending_signal_locked(&mut guard)
+        has_blocked
     });
-
-    if has_signal {
-        Err(Errno::Interrupted)
-    } else {
-        Ok(())
+    if has_blocked && has_pending_signal() {
+        return Err(Errno::Interrupted);
     }
+    Ok(())
 }
 
 /// Wake the specific task blocked on serial read. Called from the serial
@@ -351,37 +325,19 @@ pub fn wake_pipe_task(tid: u64) {
 }
 
 /// Cooperatively yield the CPU.
-///
-/// Builds a synthetic `InterruptFrame` on the current stack, saves it as the
-/// current task's RSP, then resumes the next task via `iretq`.
 pub fn yield_cpu() {
-    let pending = {
-        let Some(sched) = SCHEDULER.get() else {
-            return;
-        };
-        sched.lock().prepare_switch()
-    };
-
-    if let Some(p) = pending {
-        activate_task(p.new_kstack_top, p.new_cr3);
-        unsafe { yield_now(p.old_rsp_ptr, p.new_rsp) };
-    }
+    switch_task(|_| true);
 }
 
-/// Activate the incoming task: switch address space and update SYSCALL_KSTACK_TOP.
+/// Point the CPU at the incoming task's kernel stack and address space.
 ///
-/// Must be called with the scheduler lock dropped (address space activation
-/// touches CR3; SYSCALL_KSTACK_TOP write is a plain store).
-#[inline]
-fn activate_task(kstack_top: u64, cr3: u64) {
-    // Update SYSCALL_KSTACK_TOP so that the next SYSCALL instruction from
-    // user mode lands on this task's kernel stack.
-    crate::arch::set_syscall_stack(kstack_top);
+/// Must be called with interrupts off, right before resuming the task.
+fn activate_task(switch: &PendingSwitch) {
+    crate::arch::set_syscall_stack(switch.new_kstack_top);
 
-    // Switch page tables if this task has its own address space.
-    if cr3 != 0 {
+    if switch.new_cr3 != 0 {
         unsafe {
-            core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nomem, nostack));
+            core::arch::asm!("mov cr3, {}", in(reg) switch.new_cr3, options(nostack));
         }
     }
 }

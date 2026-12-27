@@ -1,124 +1,115 @@
 # Eithne
 
-An x86_64 operating system kernel written in Rust, booting via UEFI firmware. Implements the full low-level foundation: memory management, interrupt handling, virtual memory, and a preemptive round-robin scheduler with assembly context switching.
+A small operating system for x86_64, written in Rust. It boots from UEFI firmware into a
+shell, and runs each program in its own address space.
 
 ```
-[eithne] kernel booting...          [mm]  buddy allocator ready — 20535 free pages (80 MiB)
-[gdt]   loaded — CS=0x8 TSS=0x28   [idt] loaded at 0x605d2b0
-[pic]   IRQ0 (timer) unmasked       [sched] spawned task TaskId(2) 'heartbeat'
-[eithne] initialization complete — entering scheduler loop.
+[boot] eithne
+[boot] 21453 pages of memory are free
+[disk] 00:03.0 has 131072 blocks
+
+eithne:/$ ls /bin | cat
+cat
+ls
+mkdir
+...
 ```
 
----
+The kernel is under 96 KiB, and the boot tests run on a machine with 48 MiB of memory.
 
-## Boot & Initialization Sequence
+## Running it
 
-```mermaid
-flowchart TD
-    FW["UEFI Firmware"]
-    EP["efi_main()<br/>EFI Application Entry"]
-    EARLYINIT["arch::early_init()<br/>COM1 serial at 115200 baud"]
-    EBS["exit_boot_services()<br/>take hardware ownership"]
-    KM["kernel_main(boot_info, initramfs, fb)"]
+The dev shell has everything that is needed: the Rust toolchain, QEMU and its firmware.
 
-    MM["mm::init()<br/>parse UEFI memory map<br/>build buddy frame allocator"]
-    ARCH["arch::init_interrupts()<br/>GDT · TSS · IDT (256 vectors)<br/>8259 PIC remap → vectors 32-47"]
-    PAGING["paging::init_higher_half()<br/>4-level page tables<br/>PML4 → PDPT → PD → PT"]
-    SCHED["sched::init()<br/>round-robin scheduler"]
-    LOOP["scheduler_loop()<br/>IRQ0 timer preemption<br/>10-tick timeslice"]
-
-    FW --> EP --> EARLYINIT --> EBS --> KM
-    KM --> MM --> ARCH --> PAGING --> SCHED --> LOOP
+```bash
+direnv allow                      # or `nix develop`
+cargo run --release               # boot with the console in this terminal
+cargo run --release -- window     # boot with a window for the screen
+cargo run --release -- check      # check formatting, lints, host tests and the kernel's size
+cargo run --release -- boot-test  # boot, run the self-test and type into the shell
 ```
 
----
+To quit QEMU, press Ctrl-B, let go, then press X. In tmux with its default prefix, press
+Ctrl-B twice, then X.
 
-## Memory Subsystem
+## What it does
 
-```mermaid
-flowchart LR
-    subgraph BuddyAllocator["Buddy Frame Allocator (O(1))"]
-        FL["Free Lists<br/>orders 0–10<br/>4 KiB → 2 MiB"]
-        BM["XOR Bitmap<br/>buddy = addr ⊕ (1 << order)<br/>O(1) coalesce check"]
-    end
+- **Processes:** `fork`, `execve`, `wait4`, signals with handlers, and a scheduler that
+  gives each task a turn. Tasks can be interrupted at any time outside the kernel's locks.
+- **Files:** a filesystem in memory at `/`, and devices at `/dev`: `console` is the
+  keyboard, serial port and screen, and `disk` is a virtio disk. Pipes and open files are
+  shared between processes the way Unix does it.
+- **Memory:** each process has its own page tables, a heap that grows with `brk`, and a
+  stack. A fault in a program ends that program, not the kernel.
+- **Shell:** pipelines, `<`, `>` and `>>`, tab completion, and Ctrl+C.
 
-    subgraph SlabHeap["Slab Heap (#[global_allocator])"]
-        SC["9 size classes<br/>8 · 16 · 32 · 64 · 128<br/>256 · 512 · 1024 · 2048 B"]
-        DIRECT["Large allocs → buddy frames directly"]
-    end
+System calls have the numbers of their Linux equivalents, but not always the same
+arguments; `abi` describes them. There is one CPU, no network, and no filesystem on the
+disk yet.
 
-    subgraph VirtualMemory["Virtual Memory"]
-        PT["4-Level Page Tables<br/>PML4[47:39] → PDPT[38:30]<br/>PD[29:21] → PT[20:12]"]
-        INVLPG["INVLPG + huge page walk<br/>map / unmap / translate"]
-    end
+## How it is divided
 
-    UEFI["UEFI Memory Map"] --> BuddyAllocator
-    BuddyAllocator --> SlabHeap
-    SlabHeap --> VirtualMemory
-```
-
-**Buddy allocator:** Allocation pops from the appropriate order's free list, splitting down if needed. Deallocation coalesces with the buddy (found via XOR) recursively up to `MAX_ORDER`. All O(1) amortized.
-
-**Slab heap:** Each size class maintains an intrusive free list stored directly in the free slots. Allocations under 2,048 bytes never touch the buddy allocator — O(1) with no fragmentation.
-
----
-
-## Interrupt & Exception Handling
-
-256-entry IDT with hand-written assembly stubs for every vector:
-
-| Vectors | Purpose |
+| Folder | What is in it |
 |---|---|
-| 0–31 | CPU exceptions — divide error, page fault, double fault, GPF, … |
-| 32–47 | 8259 PIC IRQs (remapped from legacy 8–15) |
-| 48–255 | Reserved |
+| `abi` | What the kernel and programs agree on: system calls, errors, signals, file types |
+| `kernel` | The kernel |
+| `kernel-core` | The parts of the kernel that do not need the hardware, so their tests run on the host |
+| `user/libsys` | What programs call the kernel with |
+| `user/heap` | The memory allocator of programs, after Doug Lea's malloc |
+| `user/shell`, `user/bin` | The shell and the other programs |
+| `user/selftest` | A first program that tests the kernel from the outside |
+| `boot-tests` | Boots eithne in QEMU, and checks what it prints |
+| `xtask` | What `cargo run` runs: builds, boots and checks everything |
 
-Every exception stub pushes a full `TrapFrame` (15 GPRs + vector + error code + CPU-pushed RIP/CS/RFLAGS/RSP/SS) and prints a register dump to COM1. Page faults additionally decode CR2.
+In `kernel/src`:
 
-**IST stacks:** Double-fault and NMI use dedicated IST stacks from the TSS — a GPF inside the exception handler won't triple-fault.
+| Folder | What is in it |
+|---|---|
+| `arch/x86_64` | All assembly, page tables, interrupts, and the way in and out of the kernel |
+| `boot` | From the firmware to the first program |
+| `mm` | Page frames, the kernel's heap, and checked access to a program's memory |
+| `sched` | Tasks, taking turns, and waiting |
+| `process` | `fork`, `execve`, exit and signals |
+| `fs` | Open files, pipes, and the filesystems at `/` and `/dev` |
+| `drivers` | PCI, the virtio disk, the screen, and input |
+| `syscall` | One function for each system call |
 
----
+## How it works
 
-## Scheduler
+**Booting.** The firmware loads the kernel, which reads the programs from the boot disk
+while the firmware is still there to do that. Then the kernel takes over the memory, maps
+all of it, and starts the devices and the first program. Each stage is a type
+(`Machine<Firmware>`, `Machine<OwnMemory>`, ...), so a step that comes too early does not
+compile.
 
-Cooperative + preemptive round-robin. The IRQ0 timer fires at ~18.2 Hz; after 10 ticks the current task is preempted.
+**Memory.** A buddy allocator hands out blocks of 1 to 1024 pages. The kernel's heap takes
+pages from it and divides them into objects of 8 to 2048 bytes; larger allocations get
+blocks of their own. All physical memory is also mapped at `0xFFFF_8000_0000_0000`. The
+kernel never follows a pointer from a program: it looks up each page and checks its
+permissions first.
+
+**Tasks.** Every task that does not have the CPU left all its registers on its own kernel
+stack, in the same layout whether the timer interrupted it, it made a system call, or it is
+new. Resuming one is always the same few instructions. The timer ticks about 18 times a
+second, and a task that has run for two ticks lets the next one go on.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Ready : spawn
-    Ready --> Running : scheduler selects
-    Running --> Ready : yield or timer preempt
-    Running --> Blocked : wait for event
-    Blocked --> Ready : event fires
-    Running --> Dead : task returns
-    Dead --> [*] : waitpid
+    [*] --> Ready : fork
+    Ready --> Running : its turn
+    Running --> Ready : time is up
+    Running --> Blocked : waits for input, a pipe or a child
+    Blocked --> Ready : woken, or a signal arrives
+    Running --> Ended : exits, or a signal ends it
+    Ended --> [*] : its memory is freed
 ```
 
-**Context switch** (`switch_context` in assembly): saves callee-saved registers (RBX, RBP, R12–R15) and RSP onto the current task's kernel stack; loads the next task's RSP and pops its saved state. `iretq` restores RIP, CS, RFLAGS, RSP, SS — returning into the new task wherever it last yielded or was preempted.
+These states are types too. Only a `Task<Ready>` can be given the CPU, and only a
+`Task<Blocked>` can be woken.
 
-Each task gets a **64 KiB kernel stack** allocated from the buddy allocator.
+## Adding a program
 
----
-
-## Synchronization Primitives
-
-| Type | Mechanism |
-|---|---|
-| `IrqSpinlock<T>` | `AtomicBool` test-and-set, busy-wait, with interrupts off while the lock is held |
-| `Once<T>` | `AtomicU8` state machine (uninit → initializing → initialized) — one-time global init |
-
----
-
-## Building & Running
-
-**Requirements:** Rust nightly (pinned via `rust-toolchain.toml`) · QEMU · OVMF (`edk2-ovmf`)
-
-```bash
-direnv allow                      # load everything above (or `nix develop`)
-cargo run --release               # build, then boot in QEMU with the console in this terminal
-cargo run --release -- window     # the same, with a window for the screen
-cargo run --release -- check      # check formatting, lints, host tests and the kernel's size
-cargo run --release -- boot-test  # boot in QEMU, run the self-test and type into the shell
-```
-
-To quit QEMU, press Ctrl-B, let go, then press X. In tmux with its default prefix, press Ctrl-B twice, then X.
+1. Copy one of the folders in `user/bin`, and add it to the members in `Cargo.toml` and to
+   the packages excluded below them.
+2. Add its name to `COMMANDS` in `xtask/src/build.rs`.
+3. Add its place on the boot disk to `PROGRAMS` in `kernel/src/boot/programs.rs`.

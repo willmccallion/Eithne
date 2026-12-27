@@ -1,17 +1,22 @@
 use core::fmt;
 
 use crate::arch;
-use crate::drivers::fb::console::fb_write_str;
+use crate::drivers::fb::console::fb_write;
 
-/// Arch-agnostic writer that delegates to the current platform's serial output.
+/// The console as a target for formatted text.
 pub struct Writer;
 
 impl fmt::Write for Writer {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        arch::write_serial(s);
-        fb_write_str(s);
+        write(s.as_bytes());
         Ok(())
     }
+}
+
+/// Write text to the serial port and the screen.
+pub fn write(text: &[u8]) {
+    arch::write_serial(text);
+    fb_write(text);
 }
 
 /// Prints formatted text to the console.

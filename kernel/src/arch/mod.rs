@@ -18,8 +18,8 @@ pub fn halt() -> ! {
     platform::Platform::halt()
 }
 
-pub fn write_serial(s: &str) {
-    platform::Platform::write_serial(s);
+pub fn write_serial(text: &[u8]) {
+    platform::Platform::write_serial(text);
 }
 
 pub fn init_interrupts() {

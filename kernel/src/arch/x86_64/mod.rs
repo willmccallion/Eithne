@@ -51,8 +51,8 @@ impl ArchPlatform for Platform {
         }
     }
 
-    fn write_serial(s: &str) {
-        serial::write_str(s);
+    fn write_serial(text: &[u8]) {
+        serial::write(text);
     }
 
     fn arch_name() -> &'static str {

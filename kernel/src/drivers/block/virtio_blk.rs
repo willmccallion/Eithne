@@ -11,7 +11,7 @@ use crate::drivers::pci;
 use crate::drivers::traits::{BlockDevice, Driver, IoError};
 use crate::mm::addr::{PhysAddr, VirtAddr, phys_to_virt};
 use crate::mm::frame;
-use crate::sync::{Once, Spinlock};
+use crate::sync::{IrqSpinlock, Once};
 
 use super::virtqueue::{SplitVirtqueue, VirtqBuf};
 
@@ -195,15 +195,15 @@ struct VirtioBlkInner {
 }
 
 // SAFETY: All internal pointers are MMIO or kernel-allocated pages. Access is
-// serialized via the outer Spinlock.
+// serialized via the outer IrqSpinlock.
 unsafe impl Send for VirtioBlkInner {}
 
 /// Public virtio block device handle.
 pub struct VirtioBlkDevice {
-    inner: Spinlock<VirtioBlkInner>,
+    inner: IrqSpinlock<VirtioBlkInner>,
 }
 
-// SAFETY: Access serialized via Spinlock.
+// SAFETY: Access serialized via IrqSpinlock.
 unsafe impl Sync for VirtioBlkDevice {}
 
 impl VirtioBlkDevice {
@@ -502,7 +502,7 @@ impl VirtioBlkDevice {
         crate::println!("[virtio-blk] device initialized, queue_size={}", queue_size);
 
         Some(Self {
-            inner: Spinlock::new(VirtioBlkInner {
+            inner: IrqSpinlock::new(VirtioBlkInner {
                 vq,
                 common_cfg: cfg,
                 notify_base: caps.notify_base,

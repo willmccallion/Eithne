@@ -6,7 +6,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use crate::sync::{Once, Spinlock};
+use crate::sync::{IrqSpinlock, Once};
 
 /// I/O port for PCI configuration address register.
 const CONFIG_ADDRESS: u16 = 0x0CF8;
@@ -280,7 +280,7 @@ pub fn walk_capabilities(addr: PciAddress, mut f: impl FnMut(u8, u8) -> bool) {
     }
 }
 
-static PCI_DEVICES: Once<Spinlock<Vec<PciDevice>>> = Once::new();
+static PCI_DEVICES: Once<IrqSpinlock<Vec<PciDevice>>> = Once::new();
 
 /// Initialize PCI bus enumeration. Call once during boot.
 pub fn init() {
@@ -299,7 +299,7 @@ pub fn init() {
             );
         }
         crate::println!("[pci] {} device(s) found", devices.len());
-        Spinlock::new(devices)
+        IrqSpinlock::new(devices)
     });
 }
 

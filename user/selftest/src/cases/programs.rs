@@ -1,12 +1,15 @@
 //! What exec does with programs and their arguments.
 
+use core::ffi::{CStr, c_char};
 use core::ptr;
 
-use libsys::syscall::{sys_chdir, sys_close, sys_exec, sys_open, sys_sbrk, sys_write};
+use libsys::file::{sys_chdir, sys_close, sys_open, sys_write};
+use libsys::memory::{grow, shrink};
+use libsys::process::sys_exec;
 use libsys::{Errno, OpenFlags, Syscall, WaitStatus};
 
 use super::{Case, cases};
-use crate::check::{Failure, expect, failed_with, succeeds};
+use crate::check::{Failure, expect};
 use crate::child::run_in_child;
 
 pub const CASES: &[Case] = cases![
@@ -19,7 +22,7 @@ pub const CASES: &[Case] = cases![
     too_many_arguments_are_refused,
 ];
 
-const PROGRAM_PATH: &str = "/tmp/program";
+const PROGRAM_PATH: &CStr = c"/tmp/program";
 
 const FILE_HEADER_SIZE: usize = 64;
 const SEGMENT_HEADER_SIZE: usize = 56;
@@ -80,23 +83,23 @@ impl ProgramFile {
 
 fn save_program(contents: &[u8]) -> Result<(), Failure> {
     let flags = OpenFlags::WRITE_ONLY | OpenFlags::CREATE | OpenFlags::TRUNCATE;
-    let fd = succeeds("open", sys_open(PROGRAM_PATH, flags))?;
-    let written = succeeds("write", sys_write(fd, contents))?;
-    let _ = succeeds("close", sys_close(fd))?;
+    let fd = sys_open(PROGRAM_PATH, flags)?;
+    let written = sys_write(fd, contents)?;
+    sys_close(fd)?;
     expect(written == contents.len(), "write takes every byte")
 }
 
 fn expect_refusal() -> Result<(), Failure> {
     expect(
-        failed_with(sys_exec(PROGRAM_PATH, ptr::null()), Errno::NotExecutable),
+        sys_exec(PROGRAM_PATH, ptr::null()) == Errno::NotExecutable,
         "exec reports that the file is not a program",
     )
 }
 
 /// Runs the program at `path` in a child process.
-fn run(path: &str, argv: *const *const u8) -> Result<WaitStatus, Failure> {
+fn run(path: &CStr, arguments: *const *const c_char) -> Result<WaitStatus, Errno> {
     run_in_child(|| {
-        let _ = sys_exec(path, argv);
+        let _ = sys_exec(path, arguments);
         u8::MAX
     })
 }
@@ -145,36 +148,37 @@ fn a_program_without_space_in_memory_is_refused() -> Result<(), Failure> {
     const PIECE: [u8; 4096] = [0; 4096];
     const PIECE_COUNT: usize = 64;
     /// Less than the program needs, so it still has no space without it.
-    const SPARE_MEMORY: isize = 64 * 1024;
+    const SPARE_MEMORY: usize = 64 * 1024;
 
     save_program(&PIECE)?;
     let append = OpenFlags::WRITE_ONLY | OpenFlags::APPEND;
-    let fd = succeeds("open", sys_open(PROGRAM_PATH, append))?;
+    let fd = sys_open(PROGRAM_PATH, append)?;
     for _ in 1..PIECE_COUNT {
-        let _ = succeeds("write", sys_write(fd, &PIECE))?;
+        let _ = sys_write(fd, &PIECE)?;
     }
-    while !sys_sbrk(SPARE_MEMORY).is_null() {}
-    expect(!sys_sbrk(-SPARE_MEMORY).is_null(), "the heap shrinks")?;
+    while grow(SPARE_MEMORY).is_ok() {}
+    // SAFETY: nothing uses the memory from the loop above.
+    unsafe { shrink(SPARE_MEMORY) }?;
 
     expect(
-        failed_with(sys_exec(PROGRAM_PATH, ptr::null()), Errno::NoMemory),
+        sys_exec(PROGRAM_PATH, ptr::null()) == Errno::NoMemory,
         "exec reports that there is no memory left",
     )
 }
 
 fn program_is_found_from_the_working_directory() -> Result<(), Failure> {
     ProgramFile::new().save()?;
-    let _ = succeeds("chdir", sys_chdir("/tmp"))?;
-    let status = run("program", ptr::null())?;
+    sys_chdir(c"/tmp")?;
+    let status = run(c"program", ptr::null())?;
     expect(status == WaitStatus::Exited(0), "the program runs")
 }
 
 fn many_arguments_arrive() -> Result<(), Failure> {
     const COUNT: usize = 200;
-    let mut argv = [c"argument".as_ptr().cast(); COUNT + 1];
-    argv[COUNT] = ptr::null();
+    let mut arguments = [c"argument".as_ptr(); COUNT + 1];
+    arguments[COUNT] = ptr::null();
     ProgramFile::new().save()?;
-    let status = run(PROGRAM_PATH, argv.as_ptr())?;
+    let status = run(PROGRAM_PATH, arguments.as_ptr())?;
     expect(
         status == WaitStatus::Exited(COUNT as u8),
         "the program counts every argument",
@@ -185,14 +189,11 @@ fn many_arguments_arrive() -> Result<(), Failure> {
 fn too_many_arguments_are_refused() -> Result<(), Failure> {
     let mut text = [b'x'; 4000];
     text[3999] = 0;
-    let mut argv = [text.as_ptr(); 33];
-    argv[32] = ptr::null();
+    let mut arguments = [text.as_ptr().cast(); 33];
+    arguments[32] = ptr::null();
     ProgramFile::new().save()?;
     expect(
-        failed_with(
-            sys_exec(PROGRAM_PATH, argv.as_ptr()),
-            Errno::ArgumentsTooLong,
-        ),
+        sys_exec(PROGRAM_PATH, arguments.as_ptr()) == Errno::ArgumentsTooLong,
         "exec reports that the arguments are too long",
     )
 }

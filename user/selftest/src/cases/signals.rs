@@ -5,13 +5,14 @@ use core::hint::black_box;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use libsys::syscall::{call_handler, sys_getpid, sys_kill, sys_read, sys_sigaction, sys_write};
+use libsys::file::{sys_pipe, sys_read, sys_write};
+use libsys::process::{Pid, spawn, sys_getpid, wait_for};
+use libsys::signal::{call_handler, sys_kill, sys_sigaction};
 use libsys::{Errno, Signal, SignalAction, SignalSet, Syscall, WaitStatus};
 
-use super::pipes::open_pipe;
 use super::{Case, cases};
-use crate::check::{Failure, expect, failed_with, succeeds};
-use crate::child::{run_in_child, spawn, wait_for};
+use crate::check::{Failure, expect, failed_with};
+use crate::child::run_in_child;
 
 pub const CASES: &[Case] = cases![
     signal_ends_a_process_by_default,
@@ -37,14 +38,8 @@ extern "C" fn count_call(_signal: i32) {
     let _ = CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Makes this process respond to `signal` with `action`.
-pub fn respond(signal: Signal, action: &SignalAction) -> Result<(), Failure> {
-    succeeds("sigaction", sys_sigaction(signal, action)).map(|_| ())
-}
-
-fn signal_self(signal: Signal) -> Result<(), Failure> {
-    let pid = succeeds("getpid", sys_getpid())?;
-    succeeds("kill", sys_kill(pid, signal)).map(|_| ())
+fn signal_self(signal: Signal) -> Result<(), Errno> {
+    sys_kill(sys_getpid()?, signal)
 }
 
 fn signal_ends_a_process_by_default() -> Result<(), Failure> {
@@ -56,12 +51,12 @@ fn signal_ends_a_process_by_default() -> Result<(), Failure> {
 }
 
 fn ignored_signal_has_no_effect() -> Result<(), Failure> {
-    respond(Signal::Terminate, &SignalAction::IGNORE)?;
-    signal_self(Signal::Terminate)
+    sys_sigaction(Signal::Terminate, &SignalAction::IGNORE)?;
+    Ok(signal_self(Signal::Terminate)?)
 }
 
 fn handler_runs_and_returns() -> Result<(), Failure> {
-    respond(Signal::Terminate, &call_handler(count_call))?;
+    sys_sigaction(Signal::Terminate, &call_handler(count_call))?;
     signal_self(Signal::Terminate)?;
     signal_self(Signal::Terminate)?;
     expect(
@@ -73,53 +68,52 @@ fn handler_runs_and_returns() -> Result<(), Failure> {
 /// Signals arrive while the child calculates, so at any instruction.
 fn interrupted_code_keeps_its_registers() -> Result<(), Failure> {
     const STEPS: u64 = 100_000_000;
-    let pipe = open_pipe()?;
-    let pid = spawn(|| {
-        let is_ready = respond(Signal::Interrupt, &call_handler(count_call)).is_ok()
-            && sys_write(pipe.write_fd, b"r") == 1;
+    let pipe = sys_pipe()?;
+    let child = spawn(|| {
+        let is_ready = sys_sigaction(Signal::Interrupt, &call_handler(count_call)).is_ok()
+            && sys_write(pipe.writer, b"r") == Ok(1);
         let sum = (0..STEPS).fold(0, |sum, step| sum + black_box(step));
         let is_right = sum == STEPS * (STEPS - 1) / 2;
         u8::from(!(is_ready && is_right && CALLS.load(Ordering::Relaxed) > 0))
     })?;
-    let _ = succeeds("read", sys_read(pipe.read_fd, &mut [0; 1]))?;
-    while sys_kill(pid, Signal::Interrupt) >= 0 {}
+    let _ = sys_read(pipe.reader, &mut [0; 1])?;
+    while sys_kill(child, Signal::Interrupt).is_ok() {}
     expect(
-        wait_for(pid)? == WaitStatus::Exited(0),
+        wait_for(child)? == WaitStatus::Exited(0),
         "the child gets the right sum",
     )
 }
 
 fn handled_signal_interrupts_a_read() -> Result<(), Failure> {
-    respond(Signal::Terminate, &call_handler(count_call))?;
-    let reader = succeeds("getpid", sys_getpid())?;
-    let pipe = open_pipe()?;
+    sys_sigaction(Signal::Terminate, &call_handler(count_call))?;
+    let reader = sys_getpid()?;
+    let pipe = sys_pipe()?;
     // Only a signal that arrives during the read interrupts it.
-    let pid = spawn(|| {
+    let child = spawn(|| {
         loop {
             let _ = sys_kill(reader, Signal::Terminate);
         }
     })?;
     expect(
-        failed_with(sys_read(pipe.read_fd, &mut [0; 1]), Errno::Interrupted),
+        failed_with(sys_read(pipe.reader, &mut [0; 1]), Errno::Interrupted),
         "read reports the interruption",
     )?;
-    let _ = succeeds("kill", sys_kill(pid, Signal::Kill))?;
-    Ok(())
+    Ok(sys_kill(child, Signal::Kill)?)
 }
 
 fn ignored_signal_does_not_interrupt_a_read() -> Result<(), Failure> {
-    respond(Signal::Terminate, &SignalAction::IGNORE)?;
-    let reader = succeeds("getpid", sys_getpid())?;
-    let pipe = open_pipe()?;
-    let pid = spawn(|| {
+    sys_sigaction(Signal::Terminate, &SignalAction::IGNORE)?;
+    let reader = sys_getpid()?;
+    let pipe = sys_pipe()?;
+    let child = spawn(|| {
         for _ in 0..MANY_SIGNALS {
             let _ = sys_kill(reader, Signal::Terminate);
         }
-        u8::from(sys_write(pipe.write_fd, b"x") != 1)
+        u8::from(sys_write(pipe.writer, b"x") != Ok(1))
     })?;
-    let length = succeeds("read", sys_read(pipe.read_fd, &mut [0; 1]))?;
+    let length = sys_read(pipe.reader, &mut [0; 1])?;
     expect(length == 1, "read waits for the byte")?;
-    expect(wait_for(pid)? == WaitStatus::Exited(0), "the child ends")
+    expect(wait_for(child)? == WaitStatus::Exited(0), "the child ends")
 }
 
 fn handler_can_hold_back_other_signals() -> Result<(), Failure> {
@@ -132,8 +126,8 @@ fn handler_can_hold_back_other_signals() -> Result<(), Failure> {
 
     let mut action = call_handler(interrupt_self);
     action.blocked = SignalSet::EMPTY.with(Signal::Interrupt);
-    respond(Signal::Terminate, &action)?;
-    respond(Signal::Interrupt, &call_handler(count_call))?;
+    sys_sigaction(Signal::Terminate, &action)?;
+    sys_sigaction(Signal::Interrupt, &call_handler(count_call))?;
 
     signal_self(Signal::Terminate)?;
     expect(
@@ -163,9 +157,11 @@ fn handler_in_kernel_memory_is_refused() -> Result<(), Failure> {
 }
 
 fn signal_without_a_stack_ends_the_process() -> Result<(), Failure> {
-    respond(Signal::Terminate, &call_handler(count_call))?;
+    sys_sigaction(Signal::Terminate, &call_handler(count_call))?;
     let status = run_in_child(|| {
-        let pid = sys_getpid();
+        let Ok(Pid(pid)) = sys_getpid() else {
+            return 1;
+        };
         // SAFETY: nothing uses the stack again, as this never returns.
         unsafe {
             asm!(

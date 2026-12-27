@@ -10,6 +10,7 @@ extern crate alloc;
 pub mod file;
 /// Console I/O helpers (print, color codes, etc.).
 pub mod io;
+pub mod memory;
 /// Path resolution and string utilities.
 pub mod path;
 pub mod process;

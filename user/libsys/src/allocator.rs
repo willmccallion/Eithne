@@ -9,7 +9,7 @@ use core::ptr::{self, NonNull};
 
 use heap::Heap;
 
-use crate::syscall::sys_sbrk;
+use crate::memory::grow;
 
 type Grow = fn(usize) -> Option<NonNull<u8>>;
 
@@ -24,7 +24,7 @@ unsafe impl Sync for ProgramHeap {}
 static PROGRAM_HEAP: ProgramHeap = ProgramHeap(UnsafeCell::new(unsafe { Heap::new(grow_program) }));
 
 fn grow_program(size: usize) -> Option<NonNull<u8>> {
-    NonNull::new(sys_sbrk(isize::try_from(size).ok()?))
+    grow(size).ok()
 }
 
 fn pointer_or_null(memory: Option<NonNull<u8>>) -> *mut u8 {

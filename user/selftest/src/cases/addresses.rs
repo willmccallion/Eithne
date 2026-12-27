@@ -2,13 +2,14 @@
 
 use core::ptr;
 
-use libsys::syscall::{
-    sys_close, sys_exec, sys_open, sys_pipe, sys_read, sys_sbrk, sys_write, syscall3,
-};
+use libsys::file::{Fd, sys_close, sys_open, sys_pipe, sys_read, sys_write};
+use libsys::memory::{end, grow};
+use libsys::process::sys_exec;
+use libsys::syscall::syscall;
 use libsys::{Errno, OpenFlags, Syscall};
 
 use super::{Case, cases};
-use crate::check::{Failure, expect, failed_with, succeeds};
+use crate::check::{Failure, expect, failed_with};
 
 pub const CASES: &[Case] = cases![
     writing_from_a_bad_address_is_refused,
@@ -38,16 +39,16 @@ const BAD_ADDRESSES: &[usize] = &[
 /// In the program's half, but far from anything it has mapped.
 const UNMAPPED: usize = 0x7000_0000_0000;
 
-fn open_scratch_file() -> Result<usize, Failure> {
+fn open_scratch_file() -> Result<Fd, Errno> {
     let flags = OpenFlags::READ_WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE;
-    succeeds("open", sys_open("/tmp/addresses", flags))
+    sys_open(c"/tmp/addresses", flags)
 }
 
 fn writing_from_a_bad_address_is_refused() -> Result<(), Failure> {
     let fd = open_scratch_file()?;
     for &address in BAD_ADDRESSES {
         // SAFETY: write does not change the program's memory.
-        let returned = unsafe { syscall3(Syscall::Write, fd, address, 1) };
+        let returned = unsafe { syscall(Syscall::Write, [fd.0, address, 1]) };
         expect(
             failed_with(returned, Errno::BadAddress),
             "write reports the address",
@@ -57,10 +58,10 @@ fn writing_from_a_bad_address_is_refused() -> Result<(), Failure> {
 }
 
 fn reading_to_a_bad_address_is_refused() -> Result<(), Failure> {
-    let fd = succeeds("open", sys_open("/bin/write", OpenFlags::READ_ONLY))?;
+    let fd = sys_open(c"/bin/write", OpenFlags::READ_ONLY)?;
     for &address in BAD_ADDRESSES {
         // SAFETY: none of the addresses are the program's own.
-        let returned = unsafe { syscall3(Syscall::Read, fd, address, 1) };
+        let returned = unsafe { syscall(Syscall::Read, [fd.0, address, 1]) };
         expect(
             failed_with(returned, Errno::BadAddress),
             "read reports the address",
@@ -71,10 +72,10 @@ fn reading_to_a_bad_address_is_refused() -> Result<(), Failure> {
 
 fn read_only_memory_stays_as_it_is() -> Result<(), Failure> {
     static CONSTANT: [u8; 4] = *b"same";
-    let fd = succeeds("open", sys_open("/bin/write", OpenFlags::READ_ONLY))?;
-    let address = ptr::from_ref(&CONSTANT).addr();
+    let fd = sys_open(c"/bin/write", OpenFlags::READ_ONLY)?;
+    let address = ptr::from_ref(&CONSTANT).expose_provenance();
     // SAFETY: the kernel must refuse to write to constants.
-    let returned = unsafe { syscall3(Syscall::Read, fd, address, CONSTANT.len()) };
+    let returned = unsafe { syscall(Syscall::Read, [fd.0, address, CONSTANT.len()]) };
     expect(
         failed_with(returned, Errno::BadAddress),
         "read reports the address",
@@ -87,31 +88,29 @@ fn buffers_can_span_pages() -> Result<(), Failure> {
         *byte = (index % 251) as u8;
     }
     let fd = open_scratch_file()?;
-    let written = succeeds("write", sys_write(fd, &contents))?;
+    let written = sys_write(fd, &contents)?;
     expect(written == contents.len(), "write takes every byte")?;
 
     let mut copy = [0; 3 * PAGE_SIZE];
-    let fd = succeeds("open", sys_open("/tmp/addresses", OpenFlags::READ_ONLY))?;
-    let length = succeeds("read", sys_read(fd, &mut copy))?;
+    let fd = sys_open(c"/tmp/addresses", OpenFlags::READ_ONLY)?;
+    let length = sys_read(fd, &mut copy)?;
     expect(length == copy.len(), "read fills the buffer")?;
     expect(copy == contents, "the bytes arrive in order")
 }
 
 fn write_stops_where_memory_ends() -> Result<(), Failure> {
-    let last_page = sys_sbrk(PAGE_SIZE as isize);
-    expect(!last_page.is_null(), "the heap grows")?;
+    let _last_page = grow(PAGE_SIZE)?;
+    let near_end = end()? - 3;
     let fd = open_scratch_file()?;
-    let near_end = last_page.addr() + PAGE_SIZE - 3;
     // SAFETY: write does not change the program's memory.
-    let returned = unsafe { syscall3(Syscall::Write, fd, near_end, 10) };
-    let written = succeeds("write", returned)?;
+    let written = unsafe { syscall(Syscall::Write, [fd.0, near_end, 10]) }?;
     expect(written == 3, "write takes what there is")
 }
 
 fn path_at_a_bad_address_is_refused() -> Result<(), Failure> {
     for &address in BAD_ADDRESSES {
         // SAFETY: open does not change the program's memory.
-        let returned = unsafe { syscall3(Syscall::Open, address, 0, 0) };
+        let returned = unsafe { syscall(Syscall::Open, [address, 0, 0]) };
         expect(
             failed_with(returned, Errno::BadAddress),
             "open reports the address",
@@ -122,8 +121,9 @@ fn path_at_a_bad_address_is_refused() -> Result<(), Failure> {
 
 fn path_without_an_end_is_refused() -> Result<(), Failure> {
     let path = [b'a'; 2 * PAGE_SIZE];
+    let address = path.as_ptr().expose_provenance();
     // SAFETY: open does not change the program's memory.
-    let returned = unsafe { syscall3(Syscall::Open, path.as_ptr().addr(), 0, 0) };
+    let returned = unsafe { syscall(Syscall::Open, [address, 0, 0]) };
     expect(
         failed_with(returned, Errno::NameTooLong),
         "open reports that the path is too long",
@@ -131,29 +131,28 @@ fn path_without_an_end_is_refused() -> Result<(), Failure> {
 }
 
 fn exec_with_bad_arguments_is_refused() -> Result<(), Failure> {
-    let bad_text = ptr::without_provenance::<u8>(UNMAPPED);
-    let argv = [bad_text, ptr::null()];
+    let arguments = [ptr::without_provenance(UNMAPPED), ptr::null()];
     expect(
-        failed_with(sys_exec("/bin/write", argv.as_ptr()), Errno::BadAddress),
+        sys_exec(c"/bin/write", arguments.as_ptr()) == Errno::BadAddress,
         "exec reports the address",
     )
 }
 
 fn failed_pipe_leaves_no_descriptors() -> Result<(), Failure> {
-    let mut before = [0; 2];
-    let _ = succeeds("pipe", sys_pipe(&mut before))?;
-    for fd in before {
-        let _ = succeeds("close", sys_close(fd as usize))?;
-    }
+    let before = sys_pipe()?;
+    sys_close(before.reader)?;
+    sys_close(before.writer)?;
 
     // SAFETY: the address is not the program's own.
-    let returned = unsafe { syscall3(Syscall::Pipe, UNMAPPED, 0, 0) };
+    let returned = unsafe { syscall(Syscall::Pipe, [UNMAPPED, 0, 0]) };
     expect(
         failed_with(returned, Errno::BadAddress),
         "pipe reports the address",
     )?;
 
-    let mut after = [0; 2];
-    let _ = succeeds("pipe", sys_pipe(&mut after))?;
-    expect(after == before, "the same descriptors are free again")
+    let after = sys_pipe()?;
+    expect(
+        (after.reader, after.writer) == (before.reader, before.writer),
+        "the same descriptors are free again",
+    )
 }

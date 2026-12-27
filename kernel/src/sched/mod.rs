@@ -2,7 +2,6 @@ pub mod context;
 pub mod fd;
 pub mod process;
 pub mod round_robin;
-pub mod thread;
 pub mod traits;
 pub mod user;
 

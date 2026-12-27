@@ -1,4 +1,3 @@
-pub mod boot;
 pub mod cpu;
 mod exception;
 pub mod gdt;

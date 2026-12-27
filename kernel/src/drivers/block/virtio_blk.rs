@@ -8,7 +8,7 @@ use core::hint::spin_loop;
 use core::ptr;
 use core::sync::atomic::{Ordering, fence};
 
-use crate::drivers::pci;
+use crate::drivers::pci::{PciAddress, PciId};
 use crate::mm::addr::{PhysAddr, VirtAddr, phys_to_virt};
 use crate::mm::frame;
 use crate::println;
@@ -17,12 +17,17 @@ use crate::sync::{IrqSpinlock, Once};
 use super::virtqueue::{SplitVirtqueue, VirtqBuf};
 use super::{BlockDevice, IoError};
 
-/// Red Hat's virtio vendor ID.
-const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
-/// Transitional virtio-blk device ID.
-const VIRTIO_BLK_DEVICE_ID_LEGACY: u16 = 0x1001;
-/// Modern virtio-blk device ID.
-const VIRTIO_BLK_DEVICE_ID_MODERN: u16 = 0x1042;
+/// Virtio disks: the first kind also supports drivers from before version 1.
+const DISK_IDS: [PciId; 2] = [
+    PciId {
+        vendor: 0x1AF4,
+        device: 0x1001,
+    },
+    PciId {
+        vendor: 0x1AF4,
+        device: 0x1042,
+    },
+];
 
 /// Virtio PCI capability ID (vendor-specific).
 const PCI_CAP_VENDOR: u8 = 0x09;
@@ -97,17 +102,16 @@ struct VirtioPciCaps {
 }
 
 /// Resolve a virtio PCI capability to a virtual MMIO address.
-fn resolve_cap_addr(addr: pci::PciAddress, cap_offset: u8) -> *mut u8 {
-    let bar_idx = pci::config_read8(addr.bus, addr.device, addr.function, cap_offset + 4);
-    let Some(bar_base) = pci::memory_bar_base(addr, bar_idx) else {
+fn resolve_cap_addr(addr: PciAddress, cap_offset: u8) -> *mut u8 {
+    let Some(bar) = addr.memory_bar(addr.read_u8(cap_offset + 4)) else {
         return ptr::null_mut();
     };
-    let offset_in_bar = pci::config_read32(addr.bus, addr.device, addr.function, cap_offset + 8);
-    phys_to_virt(PhysAddr::new(bar_base + u64::from(offset_in_bar))).as_mut_ptr()
+    let offset_in_bar = addr.read_u32(cap_offset + 8);
+    phys_to_virt(bar.start.offset(offset_in_bar.into())).as_mut_ptr()
 }
 
 /// Discover all virtio PCI capabilities for a device.
-fn discover_caps(addr: pci::PciAddress) -> Option<VirtioPciCaps> {
+fn discover_caps(addr: PciAddress) -> Option<VirtioPciCaps> {
     let mut caps = VirtioPciCaps {
         common_cfg: ptr::null_mut(),
         notify_base: ptr::null_mut(),
@@ -115,30 +119,25 @@ fn discover_caps(addr: pci::PciAddress) -> Option<VirtioPciCaps> {
         device_cfg: ptr::null_mut(),
     };
 
-    pci::walk_capabilities(addr, |cap_id, cap_offset| {
-        if cap_id != PCI_CAP_VENDOR {
-            return false;
-        }
-
-        let cfg_type = pci::config_read8(addr.bus, addr.device, addr.function, cap_offset + 3);
-
-        match cfg_type {
+    let virtio_capabilities = addr
+        .capabilities()
+        .filter(|&capability| addr.read_u8(capability) == PCI_CAP_VENDOR);
+    for cap_offset in virtio_capabilities {
+        match addr.read_u8(cap_offset + 3) {
             VIRTIO_PCI_CAP_COMMON_CFG => {
                 caps.common_cfg = resolve_cap_addr(addr, cap_offset).cast();
             }
             VIRTIO_PCI_CAP_NOTIFY_CFG => {
                 caps.notify_base = resolve_cap_addr(addr, cap_offset);
                 // notify_off_multiplier is at capability offset + 16.
-                caps.notify_off_multiplier =
-                    pci::config_read32(addr.bus, addr.device, addr.function, cap_offset + 16);
+                caps.notify_off_multiplier = addr.read_u32(cap_offset + 16);
             }
             VIRTIO_PCI_CAP_DEVICE_CFG => {
                 caps.device_cfg = resolve_cap_addr(addr, cap_offset);
             }
             _ => {}
         }
-        false // keep scanning
-    });
+    }
 
     if caps.common_cfg.is_null() || caps.notify_base.is_null() || caps.device_cfg.is_null() {
         return None;
@@ -339,25 +338,12 @@ impl BlockDevice for VirtioBlkDevice {
 
 impl VirtioBlkDevice {
     /// Probe and initialize a virtio-blk PCI device.
-    pub fn probe() -> Option<Self> {
-        // Find a virtio-blk device on the PCI bus.
-        let addr = pci::find_device(VIRTIO_VENDOR_ID, VIRTIO_BLK_DEVICE_ID_LEGACY)
-            .or_else(|| pci::find_device(VIRTIO_VENDOR_ID, VIRTIO_BLK_DEVICE_ID_MODERN))?;
-
-        println!(
-            "[virtio-blk] found device at {:02x}:{:02x}.{}",
-            addr.bus, addr.device, addr.function,
-        );
-
-        // Enable PCI bus mastering (bit 2 of Command register).
-        let cmd = pci::config_read16(addr.bus, addr.device, addr.function, 0x04);
-        pci::config_write32(
-            addr.bus,
-            addr.device,
-            addr.function,
-            0x04,
-            u32::from(cmd | 0x06), // bus master + memory space enable
-        );
+    pub fn probe(devices: &[PciAddress]) -> Option<Self> {
+        let addr = *devices
+            .iter()
+            .find(|device| DISK_IDS.contains(&device.id()))?;
+        println!("[virtio-blk] found device at {addr}");
+        addr.enable();
 
         // Discover virtio capabilities.
         let caps = discover_caps(addr)?;
@@ -467,9 +453,9 @@ impl VirtioBlkDevice {
 
 static VIRTIO_BLK: Once<VirtioBlkDevice> = Once::new();
 
-/// Initialize the virtio block device. Call after `pci::init()`.
-pub fn init() {
-    if let Some(dev) = VirtioBlkDevice::probe() {
+/// Initialize the first virtio disk among `devices`.
+pub fn init(devices: &[PciAddress]) {
+    if let Some(dev) = VirtioBlkDevice::probe(devices) {
         let _ = VIRTIO_BLK.call_once(|| dev);
     } else {
         println!("[virtio-blk] no device found");

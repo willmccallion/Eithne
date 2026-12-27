@@ -19,6 +19,7 @@ use core::ptr::NonNull;
 use core::slice;
 
 use abi::OpenFlags;
+use drivers::pci;
 use fs::NodeFile;
 use kernel_core::file_system::NodeKind;
 use kernel_core::path::AbsolutePath;
@@ -223,7 +224,7 @@ fn kernel_main(
     println!("[eithne] entering kernel_main");
 
     mm::init(boot_info);
-    drivers::pci::init();
+    let pci_devices = pci::scan();
 
     // The direct map also has to cover the framebuffer and the PCI device
     // memory, which the firmware may place above 4 GiB.
@@ -231,7 +232,7 @@ fn kernel_main(
     if let Some(fb) = fb_info {
         max_phys = max_phys.max(fb.base + fb.size as u64);
     }
-    max_phys = max_phys.max(drivers::pci::max_bar_address());
+    max_phys = max_phys.max(pci::memory_end(&pci_devices).as_u64());
     arch::paging::init_higher_half(max_phys);
     mm::set_higher_half_offset(KERNEL_VIRT_BASE);
     arch::paging::save_boot_mappings();
@@ -241,7 +242,7 @@ fn kernel_main(
     arch::syscall::init();
 
     arch::serial::enable_rx_interrupt();
-    drivers::block::init();
+    drivers::block::init(&pci_devices);
 
     if let Some(fb) = fb_info {
         drivers::fb::init(fb);

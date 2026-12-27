@@ -4,7 +4,7 @@ use core::hint::black_box;
 use core::ptr;
 
 use libsys::file::{sys_close, sys_pipe, sys_read, sys_stat};
-use libsys::memory::{grow, shrink};
+use libsys::memory::grow;
 use libsys::process::{spawn, sys_exec, sys_waitpid};
 use libsys::{Errno, WaitStatus};
 
@@ -34,8 +34,7 @@ const MANY_PROCESSES: usize = 500;
 /// More processes than that machine could hold if each had a whole stack.
 const WAITING_PROCESSES: usize = 200;
 
-/// Less memory than any process needs.
-const SMALL_GROWTH: usize = 8 * 4096;
+const PAGE: usize = 4096;
 
 fn exit_code_reaches_the_parent() -> Result<(), Failure> {
     let child = spawn(|| 42)?;
@@ -65,16 +64,21 @@ fn child_memory_is_separate() -> Result<(), Failure> {
     )
 }
 
-/// Runs the program that writes "four" to `/tmp/exec`.
-fn run_write_program() -> Result<(), Failure> {
+/// Becomes the program that writes "four" to `/tmp/exec`, unless there is an
+/// error.
+pub fn exec_write_program() -> Errno {
     let arguments = [
         c"/bin/write".as_ptr(),
         c"/tmp/exec".as_ptr(),
         c"four".as_ptr(),
         ptr::null(),
     ];
+    sys_exec(c"/bin/write", arguments.as_ptr())
+}
+
+fn run_write_program() -> Result<(), Failure> {
     let status = run_in_child(|| {
-        let _ = sys_exec(c"/bin/write", arguments.as_ptr());
+        let _ = exec_write_program();
         1
     })?;
     expect(status == WaitStatus::Exited(0), "the program runs")
@@ -118,10 +122,8 @@ fn many_processes_wait_at_once() -> Result<(), Failure> {
 
 fn memory_is_free_once_wait_returns() -> Result<(), Failure> {
     let _ = run_in_child(|| {
-        while grow(SMALL_GROWTH).is_ok() {}
-        // The kernel needs a little memory of its own to end the process.
-        // SAFETY: nothing uses the memory from the loop above.
-        u8::from(unsafe { shrink(SMALL_GROWTH) }.is_err())
+        while grow(PAGE).is_ok() {}
+        0
     })?;
     let status = run_in_child(|| 0)?;
     expect(status == WaitStatus::Exited(0), "another process can run")

@@ -6,8 +6,7 @@ use abi::{Errno, Signal};
 use kernel_core::input::Input;
 
 use crate::arch::serial;
-use crate::drivers::fb;
-use crate::drivers::serial::read as read_typed;
+use crate::drivers::{fb, input};
 use crate::process::signal::signal_current;
 
 /// The console as a target for formatted text.
@@ -26,7 +25,7 @@ impl fmt::Write for Writer {
 /// it was typed.
 pub fn read(target: &mut [u8]) -> Result<usize, Errno> {
     loop {
-        match read_typed(target)? {
+        match input::read(target)? {
             Input::Typed(length) => return Ok(length),
             Input::Interrupt => signal_current(Signal::Interrupt)?,
         }

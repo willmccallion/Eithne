@@ -1,5 +1,4 @@
 pub mod fb;
-pub mod kbd;
+pub mod input;
 pub mod pci;
-pub mod serial;
 pub mod virtio;

@@ -16,6 +16,7 @@ pub mod elf;
 pub mod fd_table;
 pub mod file_system;
 pub mod input;
+pub mod keyboard;
 pub mod path;
 pub mod ram_tree;
 pub mod ring_buffer;

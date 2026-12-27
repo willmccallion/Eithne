@@ -55,7 +55,7 @@ pub fn dispatch(call: Syscall, args: &[usize; 6]) -> SyscallResult {
 }
 
 /// Copy a path from user space.
-pub fn copy_path_from_user(address: usize) -> Result<String, Errno> {
+fn copy_path_from_user(address: usize) -> Result<String, Errno> {
     let path = String::from_utf8(read_c_string(address)?).map_err(|_| Errno::InvalidArgument)?;
     if path.is_empty() {
         return Err(Errno::InvalidArgument);
@@ -67,7 +67,7 @@ pub fn copy_path_from_user(address: usize) -> Result<String, Errno> {
 ///
 /// If the path is relative (doesn't start with '/'), it is resolved against
 /// the current task's working directory. Handles "." and ".." components.
-fn copy_and_resolve_path(address: usize) -> Result<String, Errno> {
+pub fn copy_and_resolve_path(address: usize) -> Result<String, Errno> {
     let raw = copy_path_from_user(address)?;
     if raw.starts_with('/') {
         return Ok(raw);

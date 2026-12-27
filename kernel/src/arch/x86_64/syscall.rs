@@ -27,7 +27,7 @@ use crate::mm::user_memory::{UserPtr, read_c_string};
 use crate::sched::context::{InterruptFrame, TaskStack};
 use crate::sched::fd::{FdKind, FdTable};
 use crate::sched::process::{Task, TaskState};
-use crate::syscall::dispatch::{copy_path_from_user, dispatch};
+use crate::syscall::dispatch::{copy_and_resolve_path, dispatch};
 use crate::{println, sched};
 
 // MSR addresses
@@ -433,7 +433,7 @@ fn copy_arguments(array: usize) -> Result<Vec<Vec<u8>>, Errno> {
 
 /// Replace the running program. If this fails, that program goes on.
 fn exec(frame: &mut SyscallFrame) -> SyscallResult {
-    let path = copy_path_from_user(frame.rdi as usize)?;
+    let path = copy_and_resolve_path(frame.rdi as usize)?;
     let arguments = copy_arguments(frame.rsi as usize)?;
     let mut program = loader::load(&read_file(&path)?)?;
     let block = ArgumentBlock::new(&arguments, program.stack_top);

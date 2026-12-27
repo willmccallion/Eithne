@@ -2,7 +2,7 @@
 
 use core::ptr;
 
-use libsys::syscall::{sys_close, sys_exec, sys_open, sys_write};
+use libsys::syscall::{sys_chdir, sys_close, sys_exec, sys_open, sys_write};
 use libsys::{Errno, OpenFlags, Syscall, WaitStatus};
 
 use super::{Case, cases};
@@ -13,6 +13,7 @@ pub const CASES: &[Case] = cases![
     smallest_program_runs,
     text_is_not_a_program,
     malformed_programs_are_refused,
+    program_is_found_from_the_working_directory,
     many_arguments_arrive,
     too_many_arguments_are_refused,
 ];
@@ -137,6 +138,13 @@ fn malformed_programs_are_refused() -> Result<(), Failure> {
         expect_refusal()?;
     }
     Ok(())
+}
+
+fn program_is_found_from_the_working_directory() -> Result<(), Failure> {
+    ProgramFile::new().save()?;
+    let _ = succeeds("chdir", sys_chdir("/tmp"))?;
+    let status = run("program", ptr::null())?;
+    expect(status == WaitStatus::Exited(0), "the program runs")
 }
 
 fn many_arguments_arrive() -> Result<(), Failure> {

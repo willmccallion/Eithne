@@ -5,6 +5,7 @@ members = [
     "boot-tests",
     "kernel",
     "kernel-core",
+    "user/heap",
     "user/libsys",
     "user/selftest",
     "user/shell",
@@ -17,7 +18,7 @@ members = [
 ]
 # The members that build and test on the host. The rest need a bare target,
 # which the Makefile passes.
-default-members = ["abi", "kernel-core"]
+default-members = ["abi", "kernel-core", "user/heap"]
 
 [workspace.metadata.p]
 exclude = [

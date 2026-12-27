@@ -11,6 +11,10 @@ use crate::sched::{self, TaskId};
 pub fn sys_kill(args: &[usize; 6]) -> SyscallResult {
     let pid = TaskId(args[0] as u64);
     let signal = parse_signal(args[1])?;
+    if pid == TaskId::FIRST {
+        // It looks after all the others, so none of them may end it.
+        return Err(Errno::PermissionDenied);
+    }
     if sched::send_signal_to(pid, signal) {
         Ok(0)
     } else {

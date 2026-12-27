@@ -23,6 +23,7 @@ pub const CASES: &[Case] = cases![
     ignored_signal_does_not_interrupt_a_read,
     handler_can_hold_back_other_signals,
     kill_cannot_be_caught,
+    the_first_process_gets_no_signals,
     handler_in_kernel_memory_is_refused,
     signal_without_a_stack_ends_the_process,
     made_up_signal_frame_ends_the_process,
@@ -145,6 +146,13 @@ fn kill_cannot_be_caught() -> Result<(), Failure> {
     expect(
         failed_with(returned, Errno::InvalidArgument),
         "sigaction refuses the signal",
+    )
+}
+
+fn the_first_process_gets_no_signals() -> Result<(), Failure> {
+    expect(
+        failed_with(sys_kill(Pid(1), Signal::Kill), Errno::PermissionDenied),
+        "kill refuses the process",
     )
 }
 

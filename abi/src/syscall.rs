@@ -35,7 +35,7 @@ numbered_enum! {
         Exit = 60,
         /// `wait4(pid, status)` returns the process ID of the child that ended.
         Wait4 = 61,
-        /// `kill(pid, signal)`.
+        /// `kill(pid, signal)`. The first process cannot be sent signals.
         Kill = 62,
         /// `getcwd(buffer, length)` returns the bytes written, including the NUL.
         GetCwd = 79,

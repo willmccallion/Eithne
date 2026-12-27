@@ -240,13 +240,10 @@ fn kernel_main(
     // 4. GDT, IDT, PIC, interrupts.
     arch::init_interrupts();
 
-    // 5. Page table smoke test.
-    arch::test_paging();
-
-    // 6. Syscall interface.
+    // 5. Syscall interface.
     arch::init_syscalls();
 
-    // 6.5. Virtual filesystem (ramfs root).
+    // 6. Virtual filesystem (ramfs root).
     fs::init();
 
     // 7. Serial input buffer + COM1 RX interrupts.

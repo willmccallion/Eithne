@@ -304,7 +304,7 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
 
         // Clone address space.
         let aspace = match cur.aspace.as_ref() {
-            Some(a) => match a.clone_user_pages() {
+            Some(a) => match a.duplicate() {
                 Ok(child) => child,
                 Err(_) => return Err(Errno::NoMemory),
             },

@@ -4,11 +4,12 @@ pub mod gdt;
 pub mod idt;
 pub mod interrupts;
 pub mod io;
+mod page_table;
 pub mod paging;
 pub mod serial;
 pub mod syscall;
 
-pub use paging::KernelAddressSpace;
+pub use paging::AddressSpace;
 
 use core::arch::asm;
 
@@ -56,10 +57,6 @@ impl ArchPlatform for Platform {
 
     fn arch_name() -> &'static str {
         "x86_64"
-    }
-
-    fn test_paging() {
-        paging::test_paging();
     }
 
     fn halt_once() {

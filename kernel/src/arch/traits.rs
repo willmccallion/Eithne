@@ -24,9 +24,6 @@ pub trait ArchPlatform {
     /// Return the architecture name (e.g. "x86_64").
     fn arch_name() -> &'static str;
 
-    /// Run the architecture's page-table smoke test.
-    fn test_paging();
-
     /// Set up the higher-half direct mapping of all physical memory.
     /// `max_phys` is the highest physical address to map (exclusive, rounded up).
     fn init_higher_half(max_phys: u64);

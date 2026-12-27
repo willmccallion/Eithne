@@ -2,7 +2,7 @@
 
 use kernel_core::buddy::{BuddyAllocator, Order};
 
-use super::addr::PhysAddr;
+use super::addr::{PAGE_SIZE, PhysAddr, phys_to_virt};
 use super::boot_info::BootMemoryInfo;
 use crate::sync::{IrqSpinlock, Once};
 
@@ -22,6 +22,18 @@ pub fn init(boot_info: &BootMemoryInfo) {
 /// Allocate a single 4 KiB frame.
 pub fn alloc_frame() -> Option<PhysAddr> {
     alloc_pages(Order::PAGE)
+}
+
+/// Allocate a single 4 KiB frame filled with zeroes.
+pub fn alloc_zeroed_frame() -> Option<PhysAddr> {
+    let frame = alloc_frame()?;
+    // SAFETY: the direct map covers the frame, and nothing else uses it yet.
+    unsafe {
+        phys_to_virt(frame)
+            .as_mut_ptr::<u8>()
+            .write_bytes(0, PAGE_SIZE);
+    }
+    Some(frame)
 }
 
 /// Deallocate a single 4 KiB frame.

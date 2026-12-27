@@ -6,9 +6,8 @@
 
 use core::ptr;
 
-use crate::arch::x86_64::paging::KernelAddressSpace;
+use crate::arch::x86_64::paging::{AddressSpace, MapError, PagePermissions};
 use crate::mm::addr::{PAGE_SIZE, VirtAddr, phys_to_virt};
-use crate::mm::traits::{MapError, PageFlags, PageMapper};
 
 use super::parser::{Elf64Info, Elf64Phdr, ElfParseError, PF_W, PF_X, R_X86_64_RELATIVE};
 
@@ -34,7 +33,7 @@ impl From<MapError> for ElfLoadError {
 }
 
 pub struct LoadedElf {
-    pub aspace: KernelAddressSpace,
+    pub aspace: AddressSpace,
     pub entry_point: u64,
     pub stack_top: u64,
     /// Initial program break: page-aligned end of the last PT_LOAD segment.
@@ -54,11 +53,12 @@ const USER_STACK_OFFSET: u64 = 0x7FFF_0000;
 /// PML4 slot, and maps all PT_LOAD segments with an offset to avoid conflicts
 /// with the kernel identity map.
 pub fn load_elf(elf: &Elf64Info<'_>) -> Result<LoadedElf, ElfLoadError> {
-    let mut aspace = KernelAddressSpace::new_with_kernel_mappings().map_err(ElfLoadError::Map)?;
+    let mut aspace = AddressSpace::new()?;
 
     let user_base = aspace
         .find_free_user_base()
-        .ok_or(ElfLoadError::NoFreeUserSlot)?;
+        .ok_or(ElfLoadError::NoFreeUserSlot)?
+        .as_u64();
 
     // The relocation offset: added to every p_vaddr in the ELF.
     let reloc_offset = user_base;
@@ -85,7 +85,7 @@ pub fn load_elf(elf: &Elf64Info<'_>) -> Result<LoadedElf, ElfLoadError> {
     let stack_bottom = stack_top - (USER_STACK_PAGES * PAGE_SIZE) as u64;
     for i in 0..USER_STACK_PAGES {
         let page_virt = VirtAddr::new(stack_bottom + (i * PAGE_SIZE) as u64);
-        let _ = aspace.map_zeroed_page(page_virt, PageFlags::USER_RW)?;
+        let _ = aspace.map_zeroed_page(page_virt, PagePermissions::READ_WRITE)?;
     }
 
     let entry_point = elf.entry_point() + reloc_offset;
@@ -100,7 +100,7 @@ pub fn load_elf(elf: &Elf64Info<'_>) -> Result<LoadedElf, ElfLoadError> {
 
 /// Map a single PT_LOAD segment into the address space.
 fn map_segment(
-    aspace: &mut KernelAddressSpace,
+    aspace: &mut AddressSpace,
     elf: &Elf64Info<'_>,
     phdr: &Elf64Phdr,
     reloc_offset: u64,
@@ -127,8 +127,10 @@ fn map_segment(
     let aligned_end = (vaddr + memsz as u64 + page_align - 1) & !(page_align - 1);
     let total_pages = ((aligned_end - aligned_start) as usize) / PAGE_SIZE;
 
-    // Convert p_flags to PageFlags.
-    let flags = phdr_flags(phdr);
+    let permissions = PagePermissions {
+        writable: phdr.p_flags & PF_W != 0,
+        executable: phdr.p_flags & PF_X != 0,
+    };
 
     // Track how many bytes of file data we've copied.
     let mut file_copied = 0usize;
@@ -137,9 +139,9 @@ fn map_segment(
         let page_virt = VirtAddr::new(aligned_start + (page_idx * PAGE_SIZE) as u64);
 
         // Segments can share a page, which the first of them has mapped.
-        let page = match aspace.translate(page_virt) {
+        let page = match aspace.user_page(page_virt) {
             Some(shared_page) => shared_page,
-            None => aspace.map_zeroed_page(page_virt, flags)?,
+            None => aspace.map_zeroed_page(page_virt, permissions)?,
         };
         let page_ptr = phys_to_virt(page).as_mut_ptr::<u8>();
 
@@ -176,7 +178,7 @@ fn map_segment(
 /// absolute addresses in the GOT point to the correct relocated addresses.
 /// For ET_EXEC binaries with no relocations, this is a no-op.
 fn apply_relocations(
-    aspace: &KernelAddressSpace,
+    aspace: &AddressSpace,
     elf: &Elf64Info<'_>,
     reloc_offset: u64,
 ) -> Result<(), ElfLoadError> {
@@ -202,12 +204,15 @@ fn apply_relocations(
 ///
 /// Translates the user vaddr to a physical address, then accesses it through
 /// the kernel's identity map to perform the write.
-fn write_to_user(aspace: &KernelAddressSpace, vaddr: u64, value: u64) -> Result<(), ElfLoadError> {
-    let phys = aspace
-        .translate(VirtAddr::new(vaddr))
+fn write_to_user(aspace: &AddressSpace, vaddr: u64, value: u64) -> Result<(), ElfLoadError> {
+    let page = aspace
+        .user_page(VirtAddr::new(vaddr))
         .ok_or(ElfLoadError::Relocation)?;
 
-    let kern_ptr = phys_to_virt(phys).as_mut_ptr::<u64>();
+    let offset_in_page = vaddr % PAGE_SIZE as u64;
+    let kern_ptr = phys_to_virt(page)
+        .offset(offset_in_page)
+        .as_mut_ptr::<u64>();
 
     // SAFETY: The page was mapped and zeroed by map_segment, and phys_to_virt
     // gives us a kernel-accessible pointer. We use write_unaligned because the
@@ -217,15 +222,4 @@ fn write_to_user(aspace: &KernelAddressSpace, vaddr: u64, value: u64) -> Result<
     }
 
     Ok(())
-}
-
-/// Convert ELF p_flags to kernel `PageFlags`.
-const fn phdr_flags(phdr: &Elf64Phdr) -> PageFlags {
-    PageFlags {
-        readable: true,
-        writable: phdr.p_flags & PF_W != 0,
-        executable: phdr.p_flags & PF_X != 0,
-        user_accessible: true,
-        cache_disable: false,
-    }
 }

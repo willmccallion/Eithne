@@ -4,7 +4,7 @@ use alloc::string::String;
 use super::context::{InterruptFrame, TaskStack};
 use super::fd::FdTable;
 use super::traits::TaskId;
-use crate::arch::x86_64::KernelAddressSpace;
+use crate::arch::x86_64::AddressSpace;
 use crate::ipc::signal::SignalState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +24,7 @@ pub struct Task {
     pub name: &'static str,
     /// User-mode address space.  None for kernel threads.
     #[cfg(target_arch = "x86_64")]
-    pub aspace: Option<KernelAddressSpace>,
+    pub aspace: Option<AddressSpace>,
     /// Per-process file descriptor table. None for kernel threads.
     pub fd_table: Option<FdTable>,
     /// Parent task ID (None for the init process and kernel threads).

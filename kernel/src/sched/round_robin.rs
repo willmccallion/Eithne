@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use abi::Errno;
 
-use crate::arch::x86_64::KernelAddressSpace;
+use crate::arch::x86_64::AddressSpace;
 use crate::arch::x86_64::paging::kernel_cr3;
 use crate::ipc::signal::{SIGCHLD, send_signal_locked};
 use crate::mm::PhysAddr;
@@ -97,7 +97,7 @@ impl RoundRobinScheduler {
         let new_cr3 = next
             .aspace
             .as_ref()
-            .map_or_else(kernel_cr3, KernelAddressSpace::cr3);
+            .map_or_else(kernel_cr3, AddressSpace::cr3);
 
         let old_rsp_ptr: *mut u64 = if let Some(mut prev) = self.current.take() {
             if prev.state == TaskState::Dead {

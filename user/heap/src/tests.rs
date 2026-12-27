@@ -8,7 +8,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::vec::Vec;
 
-use super::{ALIGNMENT, Chunk, Heap, MIN_GROWTH, PAGE_SIZE};
+use super::chunk::Unknown;
+use super::{ALIGNMENT, Chunk, Heap, MIN_GROWTH, PAGE_SIZE, Used, first_start_in};
 
 const MEMORY_SIZE: usize = 16 * 1024 * 1024;
 
@@ -62,32 +63,38 @@ fn check<G>(heap: &Heap<G>, regions: &Regions) {
     let free_count = regions
         .borrow()
         .iter()
-        .map(|region| check_region(heap, *region))
+        .map(|region| check_region(*region))
         .sum::<usize>();
     assert_eq!(heap.bins.check(), free_count);
+    assert!(heap.top.is_none_or(Chunk::is_previous_used));
 }
 
 /// Checks the chunks of a region and returns how many of them are free.
-fn check_region<G>(heap: &Heap<G>, region: Region) -> usize {
+fn check_region(region: Region) -> usize {
     let end = region.start.addr().get() + region.size;
     let mut free_count = 0;
-    let mut is_previous_used = true;
-    // SAFETY: each chunk leads to the next, up to the end of the region.
-    unsafe {
-        let mut chunk = Chunk::first_in(region.start);
-        while chunk.address() + ALIGNMENT <= end {
-            assert!(chunk.size() >= ALIGNMENT);
-            assert_eq!(chunk.is_previous_used(), is_previous_used);
-            assert!(chunk.is_used() || is_previous_used, "free chunks merge");
-            if !chunk.is_used() && heap.top != Some(chunk) {
-                assert_eq!(chunk.next().previous(), chunk);
-                free_count += 1;
-            }
-            is_previous_used = chunk.is_used();
-            chunk = chunk.next();
+    let mut free_before = None;
+    // SAFETY: a region has at least a page.
+    let first = unsafe { first_start_in(region.start) };
+    // SAFETY: the heap has made this place a chunk.
+    let mut chunk = unsafe { Chunk::<Unknown>::at(first) };
+    while chunk.end() + ALIGNMENT <= end {
+        let free = chunk.free();
+        assert!(chunk.size() >= ALIGNMENT);
+        assert_eq!(chunk.is_previous_used(), free_before.is_none());
+        assert!(free.is_none() || free_before.is_none(), "free chunks merge");
+        free_count += usize::from(free.is_some());
+        // SAFETY: there is room for another chunk, so this is not the last.
+        chunk = unsafe { chunk.next() };
+        if free.is_some() {
+            // SAFETY: the chunk after a free one is in use.
+            let used = unsafe { Chunk::<Used>::at(chunk.start()) };
+            assert_eq!(used.free_before(), free);
         }
-        assert!(chunk.address() <= end);
+        free_before = free;
     }
+    assert!(chunk.end() <= end);
+    assert_eq!(chunk.free(), None, "the last chunk counts as in use");
     free_count
 }
 
@@ -114,7 +121,9 @@ impl Block {
     fn check(&self, size: usize) {
         for index in 0..size {
             // SAFETY: the block has at least `size` bytes.
-            assert_eq!(unsafe { self.start.add(index).read() }, self.fill);
+            let place = unsafe { self.start.add(index) };
+            // SAFETY: the block has been filled.
+            assert_eq!(unsafe { place.read() }, self.fill);
         }
     }
 }
@@ -139,48 +148,76 @@ fn random_alignment(random: &mut u64) -> usize {
     1 << (next_random(random) % limit)
 }
 
+/// A program that chooses at random what it does with its blocks.
+struct RandomProgram<G> {
+    heap: Heap<G>,
+    blocks: Vec<Block>,
+    random: u64,
+}
+
+impl<G: FnMut(usize) -> Option<NonNull<u8>>> RandomProgram<G> {
+    fn allocate(&mut self, fill: u8) {
+        let size = random_size(&mut self.random);
+        let alignment = random_alignment(&mut self.random);
+        let layout = Layout::from_size_align(size, alignment).unwrap();
+        let start = self.heap.allocate(layout).unwrap();
+        self.blocks.push(Block::new(start, layout, fill));
+    }
+
+    fn free(&mut self) {
+        let block = self.take_block();
+        // SAFETY: the block is not used again.
+        unsafe { self.heap.free(block.start) };
+    }
+
+    fn resize(&mut self, fill: u8) {
+        let old = self.take_block();
+        let size = random_size(&mut self.random);
+        // SAFETY: the old block is replaced by the one that this returns.
+        let start = unsafe { self.heap.reallocate(old.start, old.layout, size) }.unwrap();
+        let moved = Block { start, ..old };
+        moved.check(size.min(old.layout.size()));
+        let layout = Layout::from_size_align(size, old.layout.align()).unwrap();
+        self.blocks.push(Block::new(start, layout, fill));
+    }
+
+    /// Takes one of the blocks, which nothing else may have written to.
+    fn take_block(&mut self) -> Block {
+        let index = next_random(&mut self.random) % self.blocks.len();
+        let block = self.blocks.swap_remove(index);
+        block.check(block.layout.size());
+        block
+    }
+}
+
 /// Allocates, resizes and frees at random, and then frees everything.
 fn use_at_random(gap: usize) {
     const STEPS: usize = 20_000;
-    const MAX_HELD: usize = 60;
-    let (mut heap, regions) = heap_with(MEMORY_SIZE, gap);
-    let mut held: Vec<Block> = Vec::new();
-    let mut random = 0x9E37_79B9_7F4A_7C15;
+    const MAX_BLOCKS: usize = 60;
+    let (heap, regions) = heap_with(MEMORY_SIZE, gap);
+    let mut program = RandomProgram {
+        heap,
+        blocks: Vec::new(),
+        random: 0x9E37_79B9_7F4A_7C15,
+    };
 
     for step in 0..STEPS {
         let fill = step as u8;
-        let size = random_size(&mut random);
-        let choice = next_random(&mut random) % 5;
-        if held.is_empty() || (choice < 2 && held.len() < MAX_HELD) {
-            let layout = Layout::from_size_align(size, random_alignment(&mut random)).unwrap();
-            let start = heap.allocate(layout).unwrap();
-            held.push(Block::new(start, layout, fill));
-        } else {
-            let mut block = held.swap_remove(next_random(&mut random) % held.len());
-            block.check(block.layout.size());
-            if choice < 4 {
-                // SAFETY: the block is not used again.
-                unsafe { heap.free(block.start) };
-            } else {
-                // SAFETY: the block is replaced by the one that this returns.
-                let start = unsafe { heap.reallocate(block.start, block.layout, size) };
-                block.start = start.unwrap();
-                block.check(size.min(block.layout.size()));
-                let layout = Layout::from_size_align(size, block.layout.align()).unwrap();
-                held.push(Block::new(block.start, layout, fill));
-            }
+        match next_random(&mut program.random) % 5 {
+            _ if program.blocks.is_empty() => program.allocate(fill),
+            0 | 1 if program.blocks.len() < MAX_BLOCKS => program.allocate(fill),
+            2 => program.resize(fill),
+            _ => program.free(),
         }
-        check(&heap, &regions);
+        check(&program.heap, &regions);
     }
 
-    for block in held {
-        block.check(block.layout.size());
-        // SAFETY: the block is not used again.
-        unsafe { heap.free(block.start) };
+    while !program.blocks.is_empty() {
+        program.free();
     }
-    check(&heap, &regions);
+    check(&program.heap, &regions);
     // One chunk is left in each region: the top or, in older ones, a free one.
-    assert_eq!(heap.bins.check(), regions.borrow().len() - 1);
+    assert_eq!(program.heap.bins.check(), regions.borrow().len() - 1);
 }
 
 #[test]

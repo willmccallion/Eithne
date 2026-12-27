@@ -223,7 +223,8 @@ pub fn sys_getpid() -> isize {
     unsafe { syscall0(Syscall::GetPid) }
 }
 
-/// Choose what happens when `signal` arrives.
+/// Choose what happens when `signal` arrives. A handler must not allocate or
+/// free memory, because it can interrupt the program while it does so.
 #[must_use]
 pub fn sys_sigaction(signal: Signal, action: &SignalAction) -> isize {
     let action = ptr::from_ref(action).expose_provenance();

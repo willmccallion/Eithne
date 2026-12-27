@@ -12,7 +12,7 @@ pub mod path;
 /// Raw system call wrappers.
 pub mod syscall;
 
-mod heap;
+mod allocator;
 
 use core::arch::naked_asm;
 use core::panic::PanicInfo;

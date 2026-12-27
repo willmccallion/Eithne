@@ -11,6 +11,7 @@ categories = ["os", "no-std"]
 
 [dependencies]
 abi = { path = "../../abi" }
+heap = { path = "../heap" }
 
 [lints]
 workspace = true

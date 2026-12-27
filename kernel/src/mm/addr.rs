@@ -4,26 +4,19 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 pub use kernel_core::addr::{MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr};
 
-/// Offset added to physical addresses to get their kernel direct-map virtual
-/// address. Zero during early boot (identity map); set to `KERNEL_VIRT_BASE`
-/// by `mm::set_higher_half_offset` after the new CR3 is loaded.
-static PHYS_OFFSET: AtomicU64 = AtomicU64::new(0);
+/// How far memory is from its physical address. The firmware maps it right
+/// there, so this is 0 until the kernel has a map of its own.
+static DIRECT_MAP_START: AtomicU64 = AtomicU64::new(0);
 
-/// Switch `phys_to_virt` to use the higher-half offset.
+/// Reach physical memory from `start` on.
 ///
-/// Must be called immediately after `init_higher_half` loads the new
-/// CR3.  All subsequent allocations and pointer dereferences will use the
-/// direct-map region.
-pub fn set_higher_half_offset(offset: u64) {
-    PHYS_OFFSET.store(offset, Ordering::Release);
+/// # Safety
+/// The CPU must use page tables that map all of it there.
+pub unsafe fn use_direct_map(start: u64) {
+    DIRECT_MAP_START.store(start, Ordering::Release);
 }
 
-/// Convert physical to virtual address via the kernel direct-map region.
-///
-/// During early boot this is an identity map (offset = 0).
-/// After `set_higher_half_offset` it adds `KERNEL_VIRT_BASE`.
-#[allow(clippy::inline_always)]
-#[inline(always)]
-pub fn phys_to_virt(phys: PhysAddr) -> VirtAddr {
-    VirtAddr::new(phys.as_u64() + PHYS_OFFSET.load(Ordering::Acquire))
+/// Where the kernel reaches a physical address.
+pub fn phys_to_virt(address: PhysAddr) -> VirtAddr {
+    VirtAddr::new(DIRECT_MAP_START.load(Ordering::Acquire) + address.as_u64())
 }

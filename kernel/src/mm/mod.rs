@@ -1,46 +1,9 @@
+//! The machine's memory and what the kernel and its programs have of it.
+
 pub mod addr;
 pub mod boot_info;
 pub mod frame;
-pub mod heap;
+mod heap;
 pub mod heap_range;
 pub mod layout;
 pub mod user_memory;
-
-pub use addr::set_higher_half_offset;
-
-use alloc::vec;
-
-use crate::println;
-
-/// Initialize the entire memory management subsystem.
-///
-/// Called once during boot after `exit_boot_services()` with the parsed
-/// UEFI memory information. After this returns, the `alloc` crate
-/// (Vec, Box, String, etc.) is available.
-pub fn init(boot_info: &boot_info::BootMemoryInfo) {
-    println!(
-        "[mm] {} usable regions, {} pages ({} MiB), max_phys={}",
-        boot_info.region_count,
-        boot_info.total_pages,
-        boot_info.total_pages * addr::PAGE_SIZE as u64 / (1024 * 1024),
-        boot_info.max_phys_addr,
-    );
-
-    // Initialize buddy frame allocator
-    frame::init(boot_info);
-
-    println!(
-        "[mm] buddy allocator ready - {} free pages ({} MiB)",
-        frame::free_page_count(),
-        frame::free_page_count() * addr::PAGE_SIZE / (1024 * 1024),
-    );
-
-    // Heap allocator is already wired via #[global_allocator] in heap.rs.
-    // It lazily calls frame::alloc_frame() on first use.
-    // Verify it works:
-    let v = vec![1u64, 2, 3, 4, 5];
-    println!("[mm] heap test: {:?}", v);
-    drop(v);
-
-    println!("[mm] memory subsystem initialized");
-}

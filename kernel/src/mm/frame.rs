@@ -1,5 +1,6 @@
 //! The kernel's physical frame allocator.
 
+use abi::Errno;
 use kernel_core::buddy::{BuddyAllocator, Order};
 
 use super::addr::{PAGE_SIZE, PhysAddr, phys_to_virt};
@@ -8,15 +9,16 @@ use crate::sync::{IrqSpinlock, Once};
 
 static FRAME_ALLOCATOR: Once<IrqSpinlock<BuddyAllocator>> = Once::new();
 
-/// Hand the usable memory to the frame allocator. Must be called once during boot.
-#[allow(clippy::expect_used)] // Nothing can run without memory.
-pub fn init(boot_info: &BootMemoryInfo) {
-    // SAFETY: the firmware reports these regions as unused, they start at
-    // 1 MiB or above, and the identity map stays in place for good.
-    let allocator = unsafe { BuddyAllocator::new(boot_info.usable_regions()) };
-    let _ = FRAME_ALLOCATOR.set(IrqSpinlock::new(
-        allocator.expect("no memory region holds the frame bitmap"),
-    ));
+/// Hand out the usable memory from here on.
+///
+/// # Safety
+/// The firmware must be gone, and nothing else may use that memory.
+pub unsafe fn init(memory: &BootMemoryInfo) -> Result<(), Errno> {
+    // SAFETY: the caller guarantees that the memory is unused. It starts above
+    // the first MiB, and the identity map stays in place for good.
+    let allocator = unsafe { BuddyAllocator::new(memory.usable_regions()) };
+    let _ = FRAME_ALLOCATOR.set(IrqSpinlock::new(allocator.ok_or(Errno::NoMemory)?));
+    Ok(())
 }
 
 /// Allocate a single 4 KiB frame.

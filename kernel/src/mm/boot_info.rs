@@ -1,82 +1,67 @@
-//! Parse UEFI memory map into a kernel-internal representation.
-//!
-//! The UEFI memory map uses variable-sized descriptors backed by pool memory.
-//! We copy the relevant data into a fixed-size static array so it can be used
-//! after UEFI boot services memory is reclaimed.
+//! What the firmware says about the machine's memory.
 
 use uefi::boot::MemoryType;
-use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned};
+use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
 
 use super::addr::{MemoryRegion, PAGE_SIZE, PhysAddr};
 
-/// Maximum number of usable memory regions we expect from UEFI.
-/// Typical systems report 20-80 regions; 128 is generous.
-const MAX_MEMORY_REGIONS: usize = 128;
+/// More than machines have. The kernel leaves memory in further ones alone.
+const REGIONS_MAX: usize = 128;
 
-/// Parsed boot memory information, stored in a fixed-size array (no heap).
+/// Memory below this has structures of the firmware in it that not every
+/// machine reports.
+const LOW_MEMORY_END: u64 = 1 << 20;
+
+/// The memory that the kernel can use, in an array because there is no heap yet.
 pub struct BootMemoryInfo {
-    pub regions: [MemoryRegion; MAX_MEMORY_REGIONS],
-    pub region_count: usize,
-    pub total_pages: u64,
-    pub max_phys_addr: PhysAddr,
+    regions: [MemoryRegion; REGIONS_MAX],
+    region_count: usize,
+    /// The first address past all memory, usable or not.
+    pub end: PhysAddr,
 }
 
 impl BootMemoryInfo {
-    /// Parse a UEFI `MemoryMapOwned` into our internal representation.
-    ///
-    /// Extracts all usable regions (CONVENTIONAL, BOOT_SERVICES_CODE/DATA),
-    /// skipping the first 1 MiB to avoid legacy BIOS areas.
-    pub fn from_uefi_mmap(mmap: &MemoryMapOwned) -> Self {
+    pub fn new(map: &impl MemoryMap) -> Self {
         let mut info = Self {
-            regions: [MemoryRegion::EMPTY; MAX_MEMORY_REGIONS],
+            regions: [MemoryRegion::EMPTY; REGIONS_MAX],
             region_count: 0,
-            total_pages: 0,
-            max_phys_addr: PhysAddr::new(0),
+            end: PhysAddr::new(0),
         };
-
-        for desc in mmap.entries() {
-            // Only use CONVENTIONAL memory for now. BOOT_SERVICES_CODE/DATA
-            // pages are physically free after exit_boot_services(), but UEFI
-            // may have already unmapped them from its page tables — writing
-            // to them would page-fault. We can reclaim them later once we
-            // set up our own page tables.
-            let usable = desc.ty == MemoryType::CONVENTIONAL;
-
-            if !usable || desc.page_count == 0 {
-                continue;
-            }
-
-            let start = desc.phys_start;
-            let end = start + desc.page_count * PAGE_SIZE as u64;
-
-            // Skip below 1 MiB (legacy BIOS area, real-mode IVT, etc.)
-            if end <= 0x10_0000 {
-                continue;
-            }
-            let clamped_start = if start < 0x10_0000 { 0x10_0000 } else { start };
-            let clamped_pages = (end - clamped_start) / PAGE_SIZE as u64;
-
-            if clamped_pages == 0 || info.region_count >= MAX_MEMORY_REGIONS {
-                continue;
-            }
-
-            info.regions[info.region_count] = MemoryRegion {
-                start: PhysAddr::new(clamped_start),
-                page_count: clamped_pages,
-            };
-            info.region_count += 1;
-            info.total_pages += clamped_pages;
-
-            let region_end = PhysAddr::new(clamped_start + clamped_pages * PAGE_SIZE as u64);
-            if region_end.as_u64() > info.max_phys_addr.as_u64() {
-                info.max_phys_addr = region_end;
-            }
+        for descriptor in map.entries().filter(|descriptor| is_memory(descriptor)) {
+            info.end = info.end.max(end_of(descriptor));
         }
-
+        let usable = map.entries().filter_map(usable_region);
+        for (place, region) in info.regions.iter_mut().zip(usable) {
+            *place = region;
+            info.region_count += 1;
+        }
         info
     }
 
     pub const fn usable_regions(&self) -> &[MemoryRegion] {
         self.regions.split_at(self.region_count).0
     }
+}
+
+const fn end_of(descriptor: &MemoryDescriptor) -> PhysAddr {
+    PhysAddr::new(descriptor.phys_start).offset(descriptor.page_count * PAGE_SIZE as u64)
+}
+
+const fn is_memory(descriptor: &MemoryDescriptor) -> bool {
+    !matches!(
+        descriptor.ty,
+        MemoryType::RESERVED | MemoryType::MMIO | MemoryType::MMIO_PORT_SPACE
+    )
+}
+
+/// The part of the memory that the kernel can use, unless that is nothing.
+fn usable_region(descriptor: &MemoryDescriptor) -> Option<MemoryRegion> {
+    let start = descriptor.phys_start.max(LOW_MEMORY_END);
+    let size_bytes = end_of(descriptor).as_u64().checked_sub(start)?;
+    let page_count = size_bytes / PAGE_SIZE as u64;
+    let is_usable = descriptor.ty == MemoryType::CONVENTIONAL && page_count > 0;
+    is_usable.then_some(MemoryRegion {
+        start: PhysAddr::new(start),
+        page_count,
+    })
 }

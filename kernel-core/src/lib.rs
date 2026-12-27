@@ -3,10 +3,12 @@
 
 #![no_std]
 
+extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
 pub mod addr;
 pub mod buddy;
+pub mod elf;
 pub mod input;
 pub mod signal;

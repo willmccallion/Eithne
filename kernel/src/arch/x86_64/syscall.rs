@@ -18,8 +18,6 @@ use kernel_core::signal::SignalState;
 
 use super::gdt::{KERNEL_CS, SYSRET_SELECTOR_BASE, USER_CS, USER_DS, set_rsp0};
 use super::paging::load_page_tables;
-use crate::elf::loader;
-use crate::elf::parser::Elf64Info;
 use crate::fs::vfs;
 use crate::ipc::pipe::pipe_close;
 use crate::ipc::signal::{deliver_pending_signal, return_from_handler};
@@ -29,7 +27,7 @@ use crate::sched::context::{InterruptFrame, TaskStack};
 use crate::sched::fd::{FdKind, FdTable};
 use crate::sched::process::{Task, TaskState};
 use crate::syscall::dispatch::{copy_path_from_user, dispatch};
-use crate::{println, sched};
+use crate::{loader, println, sched};
 
 // MSR addresses
 const MSR_STAR: u32 = 0xC000_0081;
@@ -483,8 +481,7 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
     let argv = copy_argv_from_user(argv_ptr)?;
 
     let file_data = read_file_from_vfs(path.as_str())?;
-    let elf = Elf64Info::parse(file_data.as_slice()).map_err(|_| Errno::NotExecutable)?;
-    let loaded = loader::load_elf(&elf).map_err(|_| Errno::NoMemory)?;
+    let loaded = loader::load(&file_data)?;
 
     // Close close-on-exec FDs and swap address space.
     // Extract cloexec FdKinds under the scheduler lock, then close them
@@ -497,8 +494,8 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
         };
 
         // SAFETY: the task owns the tables from here on, and they map the kernel.
-        unsafe { load_page_tables(loaded.aspace.cr3()) };
-        task.aspace = Some(loaded.aspace);
+        unsafe { load_page_tables(loaded.memory.cr3()) };
+        task.aspace = Some(loaded.memory);
 
         task.heap = Some(loaded.heap);
 
@@ -521,10 +518,10 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
     }
 
     // Marshal argv onto the new user stack (address space is now active).
-    let (new_rsp, argc, argv_user_ptr) = marshal_argv_on_stack(loaded.stack_top, &argv);
+    let (new_rsp, argc, argv_user_ptr) = marshal_argv_on_stack(loaded.stack_top.as_u64(), &argv);
 
     // Update the frame to jump to the new entry point.
-    frame.rip = loaded.entry_point;
+    frame.rip = loaded.entry_point.as_u64();
     frame.rsp = new_rsp;
     frame.rflags = USER_RFLAGS;
     frame.cs = USER_CS.into();
@@ -532,7 +529,7 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
     frame.rax = 0;
     // Clear all GPRs for a clean environment.
     frame.rbx = 0;
-    frame.rcx = loaded.entry_point; // RCX = RIP for sysret path
+    frame.rcx = frame.rip; // RCX = RIP for sysret path
     frame.rdx = 0;
     frame.rsi = argv_user_ptr;
     frame.rdi = argc as u64;

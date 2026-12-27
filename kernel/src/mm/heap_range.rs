@@ -1,6 +1,7 @@
 //! The part of a process's memory that `brk` grows and shrinks.
 
 use abi::Errno;
+use kernel_core::addr::pages;
 
 use super::addr::{PAGE_SIZE, VirtAddr};
 use crate::arch::x86_64::AddressSpace;
@@ -60,11 +61,4 @@ fn free_pages(start: VirtAddr, end: VirtAddr, memory: &mut AddressSpace) {
     for page in pages(start, end) {
         memory.free_page(page);
     }
-}
-
-/// The pages from `start` up to `end`; none if `end` comes first.
-fn pages(start: VirtAddr, end: VirtAddr) -> impl Iterator<Item = VirtAddr> {
-    (start.as_u64()..end.as_u64())
-        .step_by(PAGE_SIZE)
-        .map(VirtAddr::new)
 }

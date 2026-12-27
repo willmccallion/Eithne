@@ -101,7 +101,7 @@ impl UserSlice {
 
     /// The part on the first page and the part after it.
     fn split_first_piece(self) -> (Self, Self) {
-        let length = self.length.min(PAGE_SIZE - self.offset_in_page());
+        let length = self.length.min(PAGE_SIZE - self.start.offset_in_page());
         let piece = Self { length, ..self };
         let later = Self {
             start: self.start.offset(length as u64),
@@ -123,12 +123,8 @@ impl UserSlice {
                 .ok_or(Errno::BadAddress)
         })?;
         Ok(phys_to_virt(page)
-            .offset(self.offset_in_page() as u64)
+            .offset(self.start.offset_in_page() as u64)
             .as_mut_ptr())
-    }
-
-    const fn offset_in_page(self) -> usize {
-        self.start.as_u64() as usize % PAGE_SIZE
     }
 }
 

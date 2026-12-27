@@ -72,6 +72,18 @@ impl VirtAddr {
         Self((self.0 + align - 1) & !(align - 1))
     }
 
+    /// The last multiple of `align`, a power of two, up to this address.
+    #[must_use]
+    pub const fn align_down(self, align: u64) -> Self {
+        Self(self.0 & !(align - 1))
+    }
+
+    /// How far the address is from the start of its page.
+    #[must_use]
+    pub const fn offset_in_page(self) -> usize {
+        self.0 as usize % PAGE_SIZE
+    }
+
     /// The address as a pointer.
     #[must_use]
     pub const fn as_ptr<T>(self) -> *const T {
@@ -95,6 +107,19 @@ impl fmt::Display for VirtAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "VirtAddr({:#x})", self.0)
     }
+}
+
+/// The first address of each page that has a byte from `start` up to `end`.
+/// There are none if `end` does not come after `start`.
+pub fn pages(start: VirtAddr, end: VirtAddr) -> impl Iterator<Item = VirtAddr> {
+    let first = if start < end {
+        start.align_down(PAGE_SIZE as u64)
+    } else {
+        end
+    };
+    (first.as_u64()..end.as_u64())
+        .step_by(PAGE_SIZE)
+        .map(VirtAddr::new)
 }
 
 /// A run of physical frames.
@@ -122,7 +147,32 @@ impl MemoryRegion {
 
 #[cfg(test)]
 mod tests {
-    use super::VirtAddr;
+    use super::{VirtAddr, pages};
+    use std::vec::Vec;
+
+    fn page_starts(start: u64, end: u64) -> Vec<u64> {
+        pages(VirtAddr::new(start), VirtAddr::new(end))
+            .map(VirtAddr::as_u64)
+            .collect()
+    }
+
+    #[test]
+    fn pages_include_those_covered_in_part() {
+        assert_eq!(page_starts(0x1fff, 0x3001), [0x1000, 0x2000, 0x3000]);
+        assert_eq!(page_starts(0x1000, 0x3000), [0x1000, 0x2000]);
+    }
+
+    #[test]
+    fn an_empty_range_has_no_pages() {
+        assert!(page_starts(0x1800, 0x1800).is_empty());
+        assert!(page_starts(0x3000, 0x1000).is_empty());
+    }
+
+    #[test]
+    fn align_down_moves_to_the_boundary_before() {
+        assert_eq!(VirtAddr::new(0x2000).align_down(0x1000).as_u64(), 0x2000);
+        assert_eq!(VirtAddr::new(0x2fff).align_down(0x1000).as_u64(), 0x2000);
+    }
 
     #[test]
     fn align_up_keeps_an_aligned_address() {

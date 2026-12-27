@@ -13,9 +13,13 @@ pub const CASES: &[Case] = cases![
     heap_shrinks_back_to_its_start,
     break_below_the_heap_is_refused,
     failed_growth_leaves_the_heap_usable,
+    heap_grows_to_half_of_a_tiny_machine,
 ];
 
 const TWO_PAGES: usize = 2 * 4096;
+
+/// Half of the memory of the smallest machine in the boot tests.
+const HALF_OF_TINY: usize = 24 << 20;
 
 /// More than the boot tests' machine has.
 const TOO_MUCH: usize = 1 << 30;
@@ -57,4 +61,9 @@ fn failed_growth_leaves_the_heap_usable() -> Result<(), Failure> {
         grow(TWO_PAGES)?.addr().get() == end_before,
         "a smaller request still works",
     )
+}
+
+fn heap_grows_to_half_of_a_tiny_machine() -> Result<(), Failure> {
+    let _start = grow(HALF_OF_TINY)?;
+    Ok(())
 }

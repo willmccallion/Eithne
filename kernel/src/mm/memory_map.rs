@@ -24,10 +24,30 @@ pub fn managed_region(map: &impl MemoryMap) -> MemoryRegion {
     MemoryRegion::between(LOW_MEMORY_END, end).overlap(&MANAGEABLE)
 }
 
-/// The memory that nothing uses, as regions that are not empty.
+/// The memory that nothing uses.
 pub fn free_regions(map: &impl MemoryMap) -> impl Iterator<Item = MemoryRegion> + Clone {
+    manageable_regions(map, &[MemoryType::CONVENTIONAL])
+}
+
+/// The memory that the firmware only needs while its services are there.
+pub fn firmware_regions(map: &impl MemoryMap) -> impl Iterator<Item = MemoryRegion> + Clone {
+    manageable_regions(
+        map,
+        &[
+            MemoryType::BOOT_SERVICES_CODE,
+            MemoryType::BOOT_SERVICES_DATA,
+        ],
+    )
+}
+
+/// The memory of these types that the kernel can use, as regions that are not
+/// empty.
+fn manageable_regions(
+    map: &impl MemoryMap,
+    types: &'static [MemoryType],
+) -> impl Iterator<Item = MemoryRegion> + Clone {
     map.entries()
-        .filter(|descriptor| descriptor.ty == MemoryType::CONVENTIONAL)
+        .filter(|descriptor| types.contains(&descriptor.ty))
         .map(|descriptor| region_of(descriptor).overlap(&MANAGEABLE))
         .filter(|region| region.page_count > 0)
 }

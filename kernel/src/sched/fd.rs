@@ -6,35 +6,22 @@ use abi::Errno;
 
 use crate::fs::traits::FileHandle;
 use crate::fs::vfs;
-use crate::ipc::pipe::{PipeEnd, PipeHandle, pipe_clone};
+use crate::ipc::pipe::{PipeHandle, pipe_clone};
 
 const MAX_FDS: usize = 256;
 
 /// The kind of resource backing a file descriptor.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub enum FdKind {
     Vfs(FileHandle),
     Pipe(PipeHandle),
 }
 
-#[derive(Clone)]
-struct FdEntry {
-    kind: FdKind,
-    cloexec: bool,
-}
-
 pub struct FdTable {
-    entries: Vec<Option<FdEntry>>,
+    entries: Vec<Option<FdKind>>,
 }
 
 impl FdTable {
-    /// Create an empty fd table.
-    pub const fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-        }
-    }
-
     /// Create an fd table with fd 0/1/2 reserved for stdio.
     ///
     /// These slots are marked as `None` — stdio fds are handled specially
@@ -43,11 +30,6 @@ impl FdTable {
         Self {
             entries: vec![None, None, None],
         }
-    }
-
-    /// Returns true if `fd` is a stdio descriptor (0, 1, or 2).
-    pub const fn is_stdio(fd: usize) -> bool {
-        fd <= 2
     }
 
     /// Allocate the first available fd slot and store a VFS handle.
@@ -68,10 +50,7 @@ impl FdTable {
                 continue;
             }
             if slot.is_none() {
-                *slot = Some(FdEntry {
-                    kind,
-                    cloexec: false,
-                });
+                *slot = Some(kind);
                 return Ok(i);
             }
         }
@@ -81,24 +60,8 @@ impl FdTable {
         if new_fd >= MAX_FDS {
             return Err(Errno::NoMemory);
         }
-        self.entries.push(Some(FdEntry {
-            kind,
-            cloexec: false,
-        }));
+        self.entries.push(Some(kind));
         Ok(new_fd)
-    }
-
-    /// Get the VFS handle for an open fd (only for VFS fds).
-    pub fn get(&self, fd: usize) -> Result<FileHandle, Errno> {
-        let entry = self
-            .entries
-            .get(fd)
-            .and_then(Option::as_ref)
-            .ok_or(Errno::InvalidArgument)?;
-        match &entry.kind {
-            FdKind::Vfs(h) => Ok(*h),
-            FdKind::Pipe(_) => Err(Errno::InvalidArgument),
-        }
     }
 
     /// Get the kind of resource at `fd`.
@@ -108,21 +71,9 @@ impl FdTable {
     /// - `Ok(None)` if the slot is empty and fd <= 2 (default stdio)
     /// - `Err(InvalidArgument)` if the slot is empty and fd > 2 (not open)
     pub fn get_kind(&self, fd: usize) -> Result<Option<FdKind>, Errno> {
-        if fd >= self.entries.len() {
-            if fd <= 2 {
-                return Ok(None);
-            }
-            return Err(Errno::InvalidArgument);
-        }
-        match &self.entries[fd] {
-            Some(entry) => Ok(Some(entry.kind.clone())),
-            None => {
-                if fd <= 2 {
-                    Ok(None) // stdio default
-                } else {
-                    Err(Errno::InvalidArgument) // closed fd
-                }
-            }
+        match self.entries.get(fd).copied().flatten() {
+            None if fd > 2 => Err(Errno::InvalidArgument),
+            kind => Ok(kind),
         }
     }
 
@@ -130,8 +81,7 @@ impl FdTable {
     /// underlying resource (VFS handle or pipe) outside the scheduler lock.
     pub fn close(&mut self, fd: usize) -> Result<FdKind, Errno> {
         let slot = self.entries.get_mut(fd).ok_or(Errno::InvalidArgument)?;
-        let entry = slot.take().ok_or(Errno::InvalidArgument)?;
-        Ok(entry.kind)
+        slot.take().ok_or(Errno::InvalidArgument)
     }
 
     /// Clone the entire fd table (used by fork).
@@ -139,56 +89,22 @@ impl FdTable {
     /// For pipe entries, increments the refcount in the global pipe table.
     /// For VFS entries, creates independent file handles via `vfs::dup`.
     /// This acquires the PIPES / VFS locks but NOT the scheduler lock, so
-    /// it is safe to call while the scheduler lock is already held.
+    /// it is safe to call while the scheduler lock is already held. A file
+    /// that cannot be duplicated is not open in the copy.
     pub fn clone_table(&self) -> Self {
-        let mut cloned = Vec::with_capacity(self.entries.len());
-        for slot in &self.entries {
-            cloned.push(match slot {
-                Some(entry) => match &entry.kind {
-                    FdKind::Pipe(handle) => {
-                        pipe_clone(handle);
-                        Some(FdEntry {
-                            kind: FdKind::Pipe(*handle),
-                            cloexec: entry.cloexec,
-                        })
-                    }
-                    FdKind::Vfs(handle) => {
-                        match vfs::dup(*handle) {
-                            Ok(new_handle) => Some(FdEntry {
-                                kind: FdKind::Vfs(new_handle),
-                                cloexec: entry.cloexec,
-                            }),
-                            Err(_) => {
-                                // Best effort: if dup fails, skip this fd.
-                                None
-                            }
-                        }
-                    }
-                },
-                None => None,
-            });
-        }
-        Self { entries: cloned }
-    }
-
-    /// Close all FDs marked close-on-exec, returning their kinds.
-    pub fn close_cloexec(&mut self) -> Vec<FdKind> {
-        let mut kinds = Vec::new();
-        for slot in &mut self.entries {
-            if let Some(entry) = slot.as_ref()
-                && entry.cloexec
-            {
-                kinds.push(entry.kind.clone());
-                *slot = None;
+        let duplicate = |kind: FdKind| match kind {
+            FdKind::Pipe(handle) => {
+                pipe_clone(&handle);
+                Some(kind)
             }
-        }
-        kinds
-    }
-
-    /// Set the close-on-exec flag for an fd.
-    pub fn set_cloexec(&mut self, fd: usize, val: bool) {
-        if let Some(Some(entry)) = self.entries.get_mut(fd) {
-            entry.cloexec = val;
+            FdKind::Vfs(handle) => vfs::dup(handle).ok().map(FdKind::Vfs),
+        };
+        Self {
+            entries: self
+                .entries
+                .iter()
+                .map(|slot| slot.and_then(duplicate))
+                .collect(),
         }
     }
 
@@ -201,12 +117,7 @@ impl FdTable {
         while self.entries.len() <= fd {
             self.entries.push(None);
         }
-        let old = self.entries[fd].take();
-        self.entries[fd] = Some(FdEntry {
-            kind,
-            cloexec: false,
-        });
-        old.map(|e| e.kind)
+        self.entries[fd].replace(kind)
     }
 
     /// Drain all open fds, returning their kinds.
@@ -214,12 +125,6 @@ impl FdTable {
     /// Used during process exit to extract all resources for cleanup
     /// outside the scheduler lock.
     pub fn drain_all(&mut self) -> Vec<FdKind> {
-        let mut kinds = Vec::new();
-        for slot in &mut self.entries {
-            if let Some(entry) = slot.take() {
-                kinds.push(entry.kind);
-            }
-        }
-        kinds
+        self.entries.drain(..).flatten().collect()
     }
 }

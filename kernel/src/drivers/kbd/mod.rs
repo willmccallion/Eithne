@@ -6,10 +6,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use abi::Signal;
-
 use super::serial;
-use crate::sched::{self, TaskId};
 
 /// Shift key state — set on make, cleared on break.
 static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
@@ -125,23 +122,13 @@ pub fn handle_scancode(scancode: u8) {
         &SCANCODE_MAP
     };
 
-    // Ctrl+C: send SIGINT to the task currently reading from stdin.
     if CTRL_HELD.load(Ordering::Relaxed) && scancode == KEY_C {
-        let tid = serial::SERIAL_READER_TID.load(Ordering::Acquire);
-        if tid != 0 {
-            let _ = sched::send_signal_to(TaskId(tid), Signal::Interrupt);
-        }
+        serial::push_byte(serial::CTRL_C);
         return;
     }
 
     let ascii = map[idx];
     if ascii != 0 {
         serial::push_byte(ascii);
-
-        // Wake the blocked serial reader if one is waiting.
-        let tid = serial::SERIAL_READER_TID.swap(0, Ordering::AcqRel);
-        if tid != 0 {
-            sched::wake_serial_reader(tid);
-        }
     }
 }

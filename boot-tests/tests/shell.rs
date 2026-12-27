@@ -4,6 +4,7 @@ use boot_tests::{BootError, Machine};
 
 const TAB: u8 = b'\t';
 const ENTER: u8 = b'\r';
+const CTRL_C: u8 = 0x03;
 
 #[test]
 fn ls_lists_the_root_directory() -> Result<(), BootError> {
@@ -37,6 +38,30 @@ fn commands_use_the_working_directory() -> Result<(), BootError> {
     assert_eq!(machine.run("cat /tmp/inner/note")?, "some text");
     assert_eq!(machine.run("rm inner/note")?, "");
     assert_eq!(machine.run("ls inner")?, "");
+    Ok(())
+}
+
+#[test]
+fn ctrl_c_gives_up_the_line() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    machine.type_text("echo not this")?;
+    machine.press(CTRL_C)?;
+    let _given_up_line = machine.read_until("^C\n")?;
+    let _prompt = machine.read_until("$ ")?;
+    assert_eq!(machine.run("echo this")?, "this\n");
+    Ok(())
+}
+
+#[test]
+fn ctrl_c_is_not_lost_while_a_command_runs() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    machine.type_text("ls")?;
+    machine.press(ENTER)?;
+    let _end_of_line = machine.read_until("\n")?;
+    machine.press(CTRL_C)?;
+    let _output = machine.read_until("^C\n")?;
+    let _prompt = machine.read_until("$ ")?;
+    assert_eq!(machine.run("echo this")?, "this\n");
     Ok(())
 }
 

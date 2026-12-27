@@ -1,57 +1,11 @@
-//! Serial console input buffer.
-//!
-//! Provides a kernel-global ring buffer that the COM1 RX interrupt handler
-//! fills and `sys_read` drains.
+//! Console input, from the serial port and the keyboard.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use abi::Signal;
+use kernel_core::input::{Input, InputBuffer};
 
-use crate::sched::{self, TaskId};
+use crate::sched;
 use crate::sync::{IrqSpinlock, Once};
-
-const BUF_SIZE: usize = 256;
-
-struct InputBuffer {
-    buf: [u8; BUF_SIZE],
-    head: usize, // next write position
-    tail: usize, // next read position
-    count: usize,
-}
-
-impl InputBuffer {
-    const fn new() -> Self {
-        Self {
-            buf: [0; BUF_SIZE],
-            head: 0,
-            tail: 0,
-            count: 0,
-        }
-    }
-
-    const fn push(&mut self, byte: u8) {
-        if self.count >= BUF_SIZE {
-            return; // drop if full
-        }
-        self.buf[self.head] = byte;
-        self.head = (self.head + 1) % BUF_SIZE;
-        self.count += 1;
-    }
-
-    const fn pop(&mut self) -> Option<u8> {
-        if self.count == 0 {
-            return None;
-        }
-        let byte = self.buf[self.tail];
-        self.tail = (self.tail + 1) % BUF_SIZE;
-        self.count -= 1;
-        Some(byte)
-    }
-
-    const fn is_empty(&self) -> bool {
-        self.count == 0
-    }
-}
 
 static SERIAL_INPUT: Once<IrqSpinlock<InputBuffer>> = Once::new();
 
@@ -63,44 +17,37 @@ pub fn init() {
     let _ = SERIAL_INPUT.call_once(|| IrqSpinlock::new(InputBuffer::new()));
 }
 
-/// ASCII ETX — sent by the terminal when the user presses Ctrl+C.
-const CTRL_C: u8 = 0x03;
+/// ASCII ETX, which a terminal sends for Ctrl+C.
+pub const CTRL_C: u8 = 0x03;
 
-/// Push a byte into the input buffer. Called from the IRQ handler and
-/// the PS/2 keyboard driver.
-///
-/// If the byte is Ctrl+C (0x03), sends SIGINT to the task currently
-/// blocked on serial read instead of buffering the byte.
+/// Take in a typed byte and wake the task that waits for one. Called from the
+/// interrupt handlers of the serial port and the keyboard.
 pub fn push_byte(byte: u8) {
-    if byte == CTRL_C {
-        let tid = SERIAL_READER_TID.load(Ordering::Acquire);
-        if tid != 0 {
-            let _ = sched::send_signal_to(TaskId(tid), Signal::Interrupt);
-        }
+    let Some(input) = SERIAL_INPUT.get() else {
         return;
-    }
-    if let Some(buf) = SERIAL_INPUT.get() {
-        buf.lock().push(byte);
-    }
-}
-
-/// Move input from the buffer to `out`, as much as there is and fits.
-/// Returns the number of bytes.
-pub fn read(out: &mut [u8]) -> usize {
-    let Some(buf) = SERIAL_INPUT.get() else {
-        return 0;
     };
-    let mut guard = buf.lock();
-    let mut count = 0;
-    while count < out.len() {
-        let Some(byte) = guard.pop() else { break };
-        out[count] = byte;
-        count += 1;
+    if byte == CTRL_C {
+        input.lock().interrupt();
+    } else {
+        input.lock().push(byte);
     }
-    count
+
+    let tid = SERIAL_READER_TID.swap(0, Ordering::AcqRel);
+    if tid != 0 {
+        sched::wake_serial_reader(tid);
+    }
 }
 
-/// Check if the input buffer is empty.
+/// Move what was typed to `out`, as much as there is and fits.
+pub fn read(out: &mut [u8]) -> Input {
+    SERIAL_INPUT
+        .get()
+        .map_or(Input::Nothing, |input| input.lock().read(out))
+}
+
+/// Whether a read would find nothing.
 pub fn is_empty() -> bool {
-    SERIAL_INPUT.get().is_none_or(|buf| buf.lock().is_empty())
+    SERIAL_INPUT
+        .get()
+        .is_none_or(|input| input.lock().is_empty())
 }

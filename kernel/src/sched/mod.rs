@@ -259,6 +259,19 @@ pub fn send_signal_to(tid: TaskId, signal: Signal) -> bool {
     posted
 }
 
+/// Send a signal to the current process. Returns `Err(Interrupted)` if the
+/// process has to act on it now, which it does when its system call ends.
+pub fn signal_current(signal: Signal) -> Result<(), Errno> {
+    with_current_task(|task| {
+        let signals = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
+        signals.post(signal);
+        if signals.has_deliverable() {
+            return Err(Errno::Interrupted);
+        }
+        Ok(())
+    })
+}
+
 /// Wake a task blocked on a pipe read or write. Called from `pipe_close`,
 /// `pipe_read`, and `pipe_write` after releasing the PIPES lock.
 pub fn wake_pipe_task(tid: u64) {

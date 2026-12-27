@@ -138,14 +138,8 @@ pub fn irq_handler(irq: u8, _frame: &InterruptFrame) {
             kbd::handle_scancode(scancode);
         }
         IRQ_COM1 => {
-            // Drain the COM1 FIFO into the serial input buffer.
             while let Some(byte) = read_byte() {
                 serial::push_byte(byte);
-            }
-            // Wake the blocked serial reader if one is waiting.
-            let tid = serial::SERIAL_READER_TID.swap(0, Ordering::AcqRel);
-            if tid != 0 {
-                sched::wake_serial_reader(tid);
             }
         }
         _ => {

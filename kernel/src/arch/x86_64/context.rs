@@ -9,6 +9,7 @@ use core::mem::offset_of;
 use super::gdt::KERNEL_CS;
 use super::trap_frame::{TrapFrame, pop_registers, push_registers};
 use crate::process::signal::deliver_pending_signal;
+use crate::sched::{Leave, switch_from_current};
 
 // Jump here with interrupts off and RSP at the task's TrapFrame. Signals are
 // delivered on the stack of the task they are for, because one that ends the
@@ -39,38 +40,39 @@ global_asm!(
     "jmp resume_task",
 );
 
-// The frame that this builds goes on at .Lswitched_back, with the stack as it
-// was at the call. RAX, R10 and R11 are the caller's to save.
+// The frame that this builds goes on at .Lresumed, with the stack as it was at
+// the call. RAX and R10 are the caller's to save. `reason` stays in RCX.
 global_asm!(
-    ".globl switch_stacks",
-    "switch_stacks:",
+    ".globl suspend",
+    "suspend:",
     "mov r10, rsp",
     "push 0", // SS
     "push r10",
     "pushfq",
     "push {KERNEL_CS}",
-    "lea rax, [rip + .Lswitched_back]",
+    "lea rax, [rip + .Lresumed]",
     "push rax",
     "push 0", // error code
     "push 0", // vector
     push_registers!(),
-    "mov [rcx], rsp",
-    "mov rsp, rdx",
+    "mov rdx, rsp",
+    "sub rsp, 40", // shadow space, and 8 bytes to align the stack
+    "call {switch_from_current}",
+    "mov rsp, rax",
     "jmp resume_task",
-    ".Lswitched_back:",
+    ".Lresumed:",
     "ret",
     KERNEL_CS = const KERNEL_CS,
+    switch_from_current = sym switch_from_current,
 );
 
 unsafe extern "C" {
-    /// Stop the current task, with its stack pointer stored at `old_rsp`, and
-    /// resume the one that stopped at `new_rsp`. Returns when the current task
-    /// is resumed itself.
+    /// Stop the current task for `reason` and resume another one. Returns when
+    /// the current task is resumed itself.
     ///
     /// # Safety
-    /// Interrupts must be off, `new_rsp` must point at a `TrapFrame` of a task
-    /// that is not running, and the CPU must use that task's page tables.
-    pub fn switch_stacks(old_rsp: *mut u64, new_rsp: u64);
+    /// Interrupts must be off, and `reason` must be valid.
+    pub fn suspend(reason: *const Leave);
 
     /// Drop everything below `frame` on the current kernel stack and resume
     /// the program whose registers it holds, all of them included.

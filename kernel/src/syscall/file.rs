@@ -1,7 +1,5 @@
 //! System calls on files, directories and pipes.
 
-use core::sync::atomic::Ordering;
-
 use abi::{DirEntry, Errno, FileType, OpenFlags, Signal, SyscallResult};
 use kernel_core::input::Input;
 
@@ -12,7 +10,6 @@ use crate::ipc::pipe::{self, PipeHandle};
 use crate::mm::user_memory::{UserPtr, UserSlice, write_bytes};
 use crate::process::signal::signal_current;
 use crate::process::with_current_process;
-use crate::sched::TaskId;
 use crate::sched::fd::FdKind;
 use crate::{console, sched};
 
@@ -27,19 +24,11 @@ const STDERR: usize = 2;
 /// it was typed.
 fn read_console(buffer: &mut [u8]) -> SyscallResult {
     loop {
-        match serial::read(buffer) {
+        match serial::read(buffer)? {
             Input::Typed(length) => return Ok(length),
             Input::Interrupt => signal_current(Signal::Interrupt)?,
-            Input::Nothing => wait_for_input()?,
         }
     }
-}
-
-/// Block until something is typed at the console.
-fn wait_for_input() -> Result<(), Errno> {
-    let my_tid = sched::current_task_id().unwrap_or(TaskId(0));
-    serial::SERIAL_READER_TID.store(my_tid.0, Ordering::Release);
-    sched::block_current_if_interruptible(serial::is_empty)
 }
 
 /// `sys_read(fd, buf_ptr, len) -> bytes_read`

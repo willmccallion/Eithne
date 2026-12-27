@@ -30,5 +30,5 @@ pub fn fork(parent_frame: &TrapFrame) -> Result<TaskId, Errno> {
         rax: 0, // what fork returns in the child
         ..*parent_frame
     };
-    sched::spawn(child, stack, first_frame)
+    Ok(sched::spawn(child, stack, first_frame))
 }

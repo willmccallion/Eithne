@@ -229,7 +229,6 @@ fn kernel_main(
     arch::syscall::init();
 
     fs::init();
-    drivers::serial::init();
     arch::serial::enable_rx_interrupt();
     drivers::block::init();
 
@@ -241,7 +240,6 @@ fn kernel_main(
 
     store_esp_binaries_in_vfs(esp_bins);
 
-    sched::init();
     ipc::pipe::init();
 
     // The first program on the boot disk becomes the init process.

@@ -5,9 +5,9 @@
 //! the kernel identity map.
 
 use crate::arch::x86_64::paging::KernelAddressSpace;
+use crate::mm::addr::PAGE_SIZE;
 use crate::mm::addr::{PhysAddr, VirtAddr, phys_to_virt};
 use crate::mm::frame;
-use crate::mm::page::PAGE_SIZE;
 use crate::mm::traits::{PageFlags, PageMapper};
 
 use super::parser::{Elf64Info, Elf64Phdr, PF_W, PF_X, R_X86_64_RELATIVE};

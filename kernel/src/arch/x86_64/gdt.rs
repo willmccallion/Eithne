@@ -6,6 +6,8 @@
 
 use core::cell::UnsafeCell;
 
+use kernel_core::buddy::Order;
+
 use crate::mm;
 
 /// Segment selectors (byte offsets into the GDT).
@@ -145,17 +147,16 @@ struct GdtPointer {
 pub fn init() {
     crate::println!("[gdt] initializing");
 
-    // Allocate IST stacks (order 1 = 2 pages = 8 KiB each).
-    let order = mm::page::pages_to_order(IST_STACK_PAGES);
+    let order = Order::containing(IST_STACK_PAGES).expect("IST stacks exceed the largest block");
     let ist1_bottom = mm::frame::alloc_pages(order).expect("failed to allocate IST1 stack");
     let ist2_bottom = mm::frame::alloc_pages(order).expect("failed to allocate IST2 stack");
 
     // IST entries point to the TOP of the stack (grows downward).
     // Use virtual addresses so they remain valid after CR3 switches.
     let ist1_top = mm::addr::phys_to_virt(ist1_bottom).as_u64()
-        + (IST_STACK_PAGES * mm::page::PAGE_SIZE) as u64;
+        + (IST_STACK_PAGES * mm::addr::PAGE_SIZE) as u64;
     let ist2_top = mm::addr::phys_to_virt(ist2_bottom).as_u64()
-        + (IST_STACK_PAGES * mm::page::PAGE_SIZE) as u64;
+        + (IST_STACK_PAGES * mm::addr::PAGE_SIZE) as u64;
 
     // Populate TSS.
     let tss = unsafe { &mut *TSS_STORAGE.tss.get() };

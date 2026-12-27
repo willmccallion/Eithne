@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "abi",
     "kernel",
+    "kernel-core",
     "user/libsys",
     "user/shell",
     "user/bin/cat",
@@ -14,7 +15,7 @@ members = [
 ]
 # The members that build and test on the host. The rest need a bare target,
 # which the Makefile passes.
-default-members = ["abi"]
+default-members = ["abi", "kernel-core"]
 
 [workspace.metadata.p]
 exclude = [

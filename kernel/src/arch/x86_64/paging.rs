@@ -11,10 +11,8 @@
 use core::arch::asm;
 
 use crate::mm::addr::{PhysAddr, VirtAddr, phys_to_virt, virt_to_phys};
-use crate::mm::traits::{
-    AddressSpace, FrameAllocator, MapError, PageFlags, PageMapper, UnmapError,
-};
-use crate::mm::{frame, page::PAGE_SIZE};
+use crate::mm::traits::{AddressSpace, MapError, PageFlags, PageMapper, UnmapError};
+use crate::mm::{addr::PAGE_SIZE, frame};
 use crate::sync::Once;
 
 /// Boot-time CR3 snapshot, taken before any user processes are created.
@@ -665,7 +663,8 @@ pub fn test_paging() {
         "[paging] translate should return None after unmap"
     );
 
-    frame::dealloc_frame(test_phys);
+    // SAFETY: the only mapping of the frame was just removed.
+    unsafe { frame::dealloc_frame(test_phys) };
 
     crate::println!("[paging] page table smoke test passed");
 }

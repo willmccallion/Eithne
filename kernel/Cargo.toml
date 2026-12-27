@@ -11,6 +11,7 @@ categories = ["os", "no-std"]
 
 [dependencies]
 abi = { path = "../abi" }
+kernel-core = { path = "../kernel-core" }
 uefi = "0.34"
 
 [lints]

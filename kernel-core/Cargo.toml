@@ -1,0 +1,13 @@
+[package]
+name = "kernel-core"
+version = "0.1.0"
+edition = "2024"
+description = "eithne kernel logic that does not depend on the hardware"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/willmccallion/eithne"
+readme = "../README.md"
+keywords = ["kernel", "allocator", "os"]
+categories = ["os", "no-std"]
+
+[lints]
+workspace = true

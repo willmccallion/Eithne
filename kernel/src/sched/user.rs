@@ -6,11 +6,8 @@
 use crate::arch::x86_64::gdt::{USER_CS, USER_DS};
 use crate::elf::loader;
 use crate::elf::parser::Elf64Info;
-use crate::mm::addr::phys_to_virt;
-use crate::mm::frame;
-use crate::mm::page::PAGE_SIZE;
 
-use super::context::InterruptFrame;
+use super::context::{InterruptFrame, TaskStack};
 use super::process::{Task, TaskState};
 use super::traits::TaskId;
 
@@ -42,40 +39,33 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
     };
 
     // 3. Allocate a kernel stack for this task (used during syscall/interrupt).
-    let kernel_stack_pages = super::context::TaskStack::STACK_PAGES;
-    let kstack_phys = frame::alloc_pages(crate::mm::page::pages_to_order(kernel_stack_pages))?;
-    let kstack_base = phys_to_virt(kstack_phys);
-    let kstack_top = kstack_base.offset((kernel_stack_pages * PAGE_SIZE) as u64);
+    let stack = TaskStack::allocate()?;
 
     // 4. Write the initial InterruptFrame at the top of the kernel stack.
-    let frame_ptr = (kstack_top.as_u64() - core::mem::size_of::<InterruptFrame>() as u64)
-        as *mut InterruptFrame;
-    unsafe {
-        frame_ptr.write(InterruptFrame {
-            r15: 0,
-            r14: 0,
-            r13: 0,
-            r12: 0,
-            r11: 0,
-            r10: 0,
-            r9: 0,
-            r8: 0,
-            rbp: 0,
-            rdi: 0,
-            rsi: 0,
-            rdx: 0,
-            rcx: 0,
-            rbx: 0,
-            rax: 0,
-            vector: 0xFD, // user task pseudo-vector
-            error_code: 0,
-            rip: loaded.entry_point,
-            cs: USER_CS.into(),
-            rflags: USER_RFLAGS,
-            rsp: loaded.stack_top,
-            ss: USER_DS.into(),
-        });
-    }
+    let saved_rsp = stack.place_frame(InterruptFrame {
+        r15: 0,
+        r14: 0,
+        r13: 0,
+        r12: 0,
+        r11: 0,
+        r10: 0,
+        r9: 0,
+        r8: 0,
+        rbp: 0,
+        rdi: 0,
+        rsi: 0,
+        rdx: 0,
+        rcx: 0,
+        rbx: 0,
+        rax: 0,
+        vector: 0xFD, // user task pseudo-vector
+        error_code: 0,
+        rip: loaded.entry_point,
+        cs: USER_CS.into(),
+        rflags: USER_RFLAGS,
+        rsp: loaded.stack_top,
+        ss: USER_DS.into(),
+    });
 
     crate::println!(
         "[user] ELF loaded: entry={:#x} stack_top={:#x}",
@@ -87,11 +77,10 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
     Some(Task {
         id,
         state: TaskState::Ready,
-        saved_rsp: frame_ptr as u64,
-        stack: super::context::TaskStack::from_raw(kstack_base, kernel_stack_pages),
+        saved_rsp,
+        stack,
         name,
         aspace: Some(loaded.aspace),
-        kstack_top: kstack_top.as_u64(),
         fd_table: Some(super::fd::FdTable::new_with_stdio()),
         parent: None,
         exit_code: None,

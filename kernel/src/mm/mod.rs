@@ -3,11 +3,10 @@ pub mod boot_info;
 pub mod frame;
 pub mod heap;
 pub mod layout;
-pub mod page;
 pub mod traits;
 
 pub use addr::{PhysAddr, VirtAddr, set_higher_half_offset};
-pub use traits::{FrameAllocator, PageMapper};
+pub use traits::PageMapper;
 
 /// Initialize the entire memory management subsystem.
 ///
@@ -21,7 +20,7 @@ pub fn init(boot_info: &boot_info::BootMemoryInfo) {
         "[mm] {} usable regions, {} pages ({} MiB), max_phys={}",
         boot_info.region_count,
         boot_info.total_pages,
-        boot_info.total_pages * page::PAGE_SIZE as u64 / (1024 * 1024),
+        boot_info.total_pages * addr::PAGE_SIZE as u64 / (1024 * 1024),
         boot_info.max_phys_addr,
     );
 
@@ -31,7 +30,7 @@ pub fn init(boot_info: &boot_info::BootMemoryInfo) {
     crate::println!(
         "[mm] buddy allocator ready - {} free pages ({} MiB)",
         frame::free_page_count(),
-        frame::free_page_count() * page::PAGE_SIZE / (1024 * 1024),
+        frame::free_page_count() * addr::PAGE_SIZE / (1024 * 1024),
     );
 
     // Heap allocator is already wired via #[global_allocator] in heap.rs.

@@ -4,34 +4,11 @@
 //! We copy the relevant data into a fixed-size static array so it can be used
 //! after UEFI boot services memory is reclaimed.
 
-use super::addr::PhysAddr;
-use super::page::PAGE_SIZE;
+use super::addr::{MemoryRegion, PAGE_SIZE, PhysAddr};
 
 /// Maximum number of usable memory regions we expect from UEFI.
 /// Typical systems report 20-80 regions; 128 is generous.
 const MAX_MEMORY_REGIONS: usize = 128;
-
-/// A single contiguous region of usable physical memory.
-#[derive(Debug, Clone, Copy)]
-pub struct MemoryRegion {
-    pub start: PhysAddr,
-    pub page_count: u64,
-}
-
-impl MemoryRegion {
-    pub const EMPTY: Self = Self {
-        start: PhysAddr::new(0),
-        page_count: 0,
-    };
-
-    pub const fn end(&self) -> PhysAddr {
-        PhysAddr::new(self.start.as_u64() + self.page_count * PAGE_SIZE as u64)
-    }
-
-    pub const fn size_bytes(&self) -> u64 {
-        self.page_count * PAGE_SIZE as u64
-    }
-}
 
 /// Parsed boot memory information, stored in a fixed-size array (no heap).
 pub struct BootMemoryInfo {

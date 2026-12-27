@@ -632,8 +632,7 @@ fn sys_sigprocmask(args: &[usize; 6]) -> SyscallResult {
 /// If new_brk == 0, returns the current program break.
 /// Otherwise, grows or shrinks the heap by mapping/unmapping pages.
 fn sys_brk(args: &[usize; 6]) -> SyscallResult {
-    use crate::mm::addr::VirtAddr;
-    use crate::mm::page::PAGE_SIZE;
+    use crate::mm::addr::{PAGE_SIZE, VirtAddr};
     use crate::mm::traits::PageFlags;
 
     let requested = args[0] as u64;
@@ -675,7 +674,8 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
             });
 
             if let Err(e) = result {
-                crate::mm::frame::dealloc_frame(frame);
+                // SAFETY: the frame was allocated above and never mapped.
+                unsafe { crate::mm::frame::dealloc_frame(frame) };
                 return Err(e);
             }
 
@@ -695,7 +695,9 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
                 let aspace = task.aspace.as_mut().ok_or(Errno::InvalidArgument)?;
                 match aspace.unmap(VirtAddr::new(addr)) {
                     Ok(phys) => {
-                        crate::mm::frame::dealloc_frame(phys);
+                        // SAFETY: a user page is mapped only here, and was
+                        // just unmapped.
+                        unsafe { crate::mm::frame::dealloc_frame(phys) };
                         Ok(())
                     }
                     Err(_) => Ok(()), // page wasn't mapped, skip

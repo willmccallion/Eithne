@@ -36,8 +36,13 @@ name = "eithne"
 version = "0.1.0"
 dependencies = [
  "abi",
+ "kernel-core",
  "uefi",
 ]
+
+[[package]]
+name = "kernel-core"
+version = "0.1.0"
 
 [[package]]
 name = "libsys"

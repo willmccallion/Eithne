@@ -1,6 +1,5 @@
 //! Replacing the program of a process.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use abi::{Errno, FileType, OpenFlags};
@@ -49,7 +48,12 @@ fn read_file(path: &AbsolutePath) -> Result<Vec<u8>, Errno> {
     if stat.file_type != FileType::Regular {
         return Err(Errno::NotExecutable);
     }
-    let mut contents = vec![0; stat.size as usize];
+    let size = stat.size as usize;
+    let mut contents = Vec::new();
+    contents
+        .try_reserve_exact(size)
+        .map_err(|_| Errno::NoMemory)?;
+    contents.resize(size, 0);
     let length = file.read(&mut contents)?;
     contents.truncate(length);
     Ok(contents)

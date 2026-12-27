@@ -3,7 +3,7 @@
 use abi::Errno;
 
 use super::addr::{PAGE_SIZE, VirtAddr, pages};
-use crate::arch::paging::{AddressSpace, PagePermissions};
+use crate::arch::paging::{AddressSpace, MapError, PagePermissions};
 
 /// A process's heap. It is mapped from `start` to `end`, the program break,
 /// and can grow up to `limit`. All three are page boundaries.
@@ -40,19 +40,24 @@ impl HeapRange {
             return Err(Errno::NoMemory);
         }
         let new_end = requested.align_up(PAGE_SIZE as u64);
-        for page in pages(self.end, new_end) {
-            if memory
-                .map_zeroed_page(page, PagePermissions::READ_WRITE)
-                .is_err()
-            {
-                free_pages(self.end, page, memory);
-                return Err(Errno::NoMemory);
-            }
+        if add_pages(self.end, new_end, memory).is_err() {
+            free_pages(self.end, new_end, memory);
+            return Err(Errno::NoMemory);
         }
         free_pages(new_end, self.end, memory);
         self.end = new_end;
         Ok(())
     }
+}
+
+/// Map pages that have their memory from the start, so that a program learns
+/// here that there is not enough.
+fn add_pages(start: VirtAddr, end: VirtAddr, memory: &mut AddressSpace) -> Result<(), MapError> {
+    for page in pages(start, end) {
+        memory.reserve_page(page, PagePermissions::READ_WRITE)?;
+        let _ = memory.page_to_write(page)?;
+    }
+    Ok(())
 }
 
 fn free_pages(start: VirtAddr, end: VirtAddr, memory: &mut AddressSpace) {

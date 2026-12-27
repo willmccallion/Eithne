@@ -1,19 +1,27 @@
-//! CPU exceptions. One that a program causes becomes a signal to it; any other
-//! means that the kernel cannot go on.
+//! CPU exceptions. One that a program causes gets it the page that it needs, or
+//! becomes a signal to it. Any other means that the kernel cannot go on.
 
 use core::arch::asm;
 
-use abi::Signal;
+use abi::{Errno, Signal};
 
 use super::cpu::halt;
+use super::paging::{MapError, current_cr3};
 use super::trap_frame::TrapFrame;
+use crate::mm::addr::VirtAddr;
 use crate::println;
 use crate::process::signal::force_signal;
+use crate::process::with_current_process;
 
 pub const NMI: u8 = 2;
 pub const BREAKPOINT: u8 = 3;
 pub const DOUBLE_FAULT: u8 = 8;
 const PAGE_FAULT: u8 = 14;
+
+/// Set in the error code of a page fault if the page's permissions caused it.
+const FAULT_ON_PRESENT_PAGE: u64 = 1 << 0;
+/// Set in the error code of a page fault if a write caused it.
+const FAULT_ON_WRITE: u64 = 1 << 1;
 
 struct Exception {
     name: &'static str,
@@ -58,9 +66,42 @@ impl Exception {
 pub fn handle_exception(vector: u8, frame: &TrapFrame) {
     let exception = Exception::from_vector(vector);
     match exception.signal {
+        Some(_) if frame.is_from_user_mode() && vector == PAGE_FAULT => {
+            handle_page_fault(frame.error_code);
+        }
         Some(signal) if frame.is_from_user_mode() => force_signal(signal),
         _ => halt_with(exception.name, frame),
     }
+}
+
+/// Provide the page that the program needs to go on, or send a signal if it may
+/// not use that page.
+fn handle_page_fault(error_code: u64) {
+    let address = faulting_address();
+    let page = with_current_process(|process| {
+        let memory = &mut process.memory;
+        let page = if error_code & FAULT_ON_WRITE != 0 {
+            memory.page_to_write(address)
+        } else if error_code & FAULT_ON_PRESENT_PAGE == 0 {
+            memory.page_to_read(address)
+        } else {
+            Err(MapError::NotMapped)
+        };
+        Ok(page?)
+    });
+    match page {
+        Ok(_) => {}
+        Err(Errno::NoMemory) => force_signal(Signal::Kill),
+        Err(_) => force_signal(Signal::SegmentationFault),
+    }
+}
+
+/// The address that the last page fault was about.
+fn faulting_address() -> VirtAddr {
+    let cr2: u64;
+    // SAFETY: reading CR2 has no side effects.
+    unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+    VirtAddr::new(cr2)
 }
 
 /// Print what is known about an exception in the kernel, and halt.
@@ -96,19 +137,16 @@ fn print_page_fault_flags(error_code: u64) {
 }
 
 fn print_registers(frame: &TrapFrame) {
-    let cr2: u64;
-    let cr3: u64;
-    // SAFETY: reading these registers changes nothing.
-    unsafe {
-        asm!("mov {}, cr2", "mov {}, cr3", out(reg) cr2, out(reg) cr3, options(nomem, nostack));
-    }
-
     println!("  RIP={:#018x}  RSP={:#018x}", frame.rip, frame.rsp);
     println!(
         "  CS={:#06x}  SS={:#06x}  RFLAGS={:#018x}",
         frame.cs, frame.ss, frame.rflags
     );
-    println!("  CR2={:#018x}  CR3={:#018x}", cr2, cr3);
+    println!(
+        "  CR2={:#018x}  CR3={:#018x}",
+        faulting_address().as_u64(),
+        current_cr3().as_u64()
+    );
     println!();
     println!("  RAX={:#018x}  RBX={:#018x}", frame.rax, frame.rbx);
     println!("  RCX={:#018x}  RDX={:#018x}", frame.rcx, frame.rdx);

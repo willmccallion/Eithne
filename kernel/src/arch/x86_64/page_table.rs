@@ -135,6 +135,11 @@ impl<L: Level> Entry<L> {
         }
     }
 
+    /// Whether the entry says anything, even if the CPU cannot use it.
+    pub const fn is_used(self) -> bool {
+        self.bits != 0
+    }
+
     pub const fn is_present(self) -> bool {
         self.contains(EntryFlags::PRESENT)
     }
@@ -156,6 +161,13 @@ impl<L: Level> Entry<L> {
     pub const fn with_target(self, target: PhysAddr) -> Self {
         Self {
             bits: target.as_u64() | self.bits & !Self::ADDRESS_MASK,
+            level: PhantomData,
+        }
+    }
+
+    pub const fn with(self, flags: EntryFlags) -> Self {
+        Self {
+            bits: self.bits | flags.0,
             level: PhantomData,
         }
     }
@@ -236,12 +248,6 @@ impl<L: Level> PageTable<L> {
 
 impl<L: ParentLevel> PageTable<L> {
     /// The table one level down that covers `address`, if there is one.
-    pub fn table(&self, address: VirtAddr) -> Option<&PageTable<L::Below>> {
-        // SAFETY: the borrow of this table keeps the tree in place.
-        unsafe { self.entry(address).table() }
-    }
-
-    /// The table one level down that covers `address`, to change it.
     pub fn table_mut(&mut self, address: VirtAddr) -> Option<&mut PageTable<L::Below>> {
         let entry = self.entry_mut(address);
         // SAFETY: this table is borrowed mutably, and it alone leads there.
@@ -293,7 +299,7 @@ unsafe fn walk_table<L: ParentLevel>(
         return Ok(());
     };
     for (start, entry) in table.entries_from(start) {
-        if entry.is_present() {
+        if entry.is_used() {
             // SAFETY: the entry is in the same tree.
             unsafe { L::Below::walk(entry, start, visit) }?;
         }

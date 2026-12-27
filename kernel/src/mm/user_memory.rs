@@ -14,7 +14,7 @@ use abi::{DirEntry, Errno, SignalAction, SignalSet, Stat};
 
 use super::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
 use super::layout::USER_SPACE_END;
-use crate::arch::paging::AddressSpace;
+use crate::arch::paging::{AddressSpace, MapError};
 use crate::process::with_current_process;
 
 /// Longest text that a program can pass, with the zero that ends it.
@@ -54,7 +54,7 @@ impl UserSlice {
         mut fill: impl FnMut(&mut [u8]) -> Result<usize, Errno>,
     ) -> Result<usize, Errno> {
         self.for_each_piece(&mut |piece| {
-            let start = piece.locate(AddressSpace::writable_user_page)?;
+            let start = piece.locate(AddressSpace::page_to_write)?;
             // SAFETY: the piece lies on a page that only the calling program
             // uses, and it is waiting for this call.
             fill(unsafe { slice::from_raw_parts_mut(start, piece.length) })
@@ -70,7 +70,7 @@ impl UserSlice {
         mut take: impl FnMut(&[u8]) -> Result<usize, Errno>,
     ) -> Result<usize, Errno> {
         self.for_each_piece(&mut |piece| {
-            let start = piece.locate(AddressSpace::user_page)?;
+            let start = piece.locate(AddressSpace::page_to_read)?;
             // SAFETY: as in `write_with`.
             take(unsafe { slice::from_raw_parts(start, piece.length) })
         })
@@ -114,11 +114,9 @@ impl UserSlice {
     /// finds the page in the running program's memory.
     fn locate(
         self,
-        find_page: fn(&AddressSpace, VirtAddr) -> Option<PhysAddr>,
+        find_page: fn(&mut AddressSpace, VirtAddr) -> Result<PhysAddr, MapError>,
     ) -> Result<*mut u8, Errno> {
-        let page = with_current_process(|process| {
-            find_page(&process.memory, self.start).ok_or(Errno::BadAddress)
-        })?;
+        let page = with_current_process(|process| Ok(find_page(&mut process.memory, self.start)?))?;
         Ok(phys_to_virt(page)
             .offset(self.start.offset_in_page() as u64)
             .as_mut_ptr())

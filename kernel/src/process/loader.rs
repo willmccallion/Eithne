@@ -46,7 +46,7 @@ pub fn load(path: &AbsolutePath) -> Result<LoadedProgram, Errno> {
             .map_err(|_| Errno::NotExecutable)?;
     }
     for page in pages(base.offset(STACK_BOTTOM), base.offset(STACK_TOP)) {
-        memory.map_zeroed_page(page, PagePermissions::READ_WRITE)?;
+        memory.reserve_page(page, PagePermissions::READ_WRITE)?;
     }
 
     let heap_start = base.offset(program.end()).align_up(PAGE_SIZE as u64);
@@ -87,9 +87,10 @@ fn load_segment(
         executable: segment.is_executable,
     };
     for page in pages(start, base.offset(segment.end())) {
-        // Segments can share a page, which the first of them has mapped.
-        if memory.user_page(page).is_none() {
-            memory.map_zeroed_page(page, permissions)?;
+        match memory.reserve_page(page, permissions) {
+            // Segments can share a page, which the first of them has reserved.
+            Ok(()) | Err(MapError::AlreadyMapped) => {}
+            Err(error) => return Err(error),
         }
     }
     memory.write(start, segment.contents)

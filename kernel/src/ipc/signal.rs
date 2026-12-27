@@ -4,6 +4,12 @@
 //! SIGCHLD. Provides per-task pending/blocked masks, custom handlers via
 //! sigaction, and signal delivery on return to user space.
 
+use core::ptr;
+
+use crate::arch::x86_64::syscall::SyscallFrame;
+use crate::println;
+use crate::sched::process::TaskState;
+use crate::sched::round_robin::RoundRobinScheduler;
 use crate::sched::traits::TaskId;
 use crate::sched::{exit_current, with_current_task};
 
@@ -193,13 +199,7 @@ pub const SIGRETURN_TRAMPOLINE: [u8; 9] = [
 /// found or has no signal state (kernel thread).
 ///
 /// Must be called with the scheduler lock held (via `with_scheduler`).
-pub fn send_signal_locked(
-    guard: &mut crate::sched::round_robin::RoundRobinScheduler,
-    tid: TaskId,
-    sig: u8,
-) -> bool {
-    use crate::sched::process::TaskState;
-
+pub fn send_signal_locked(guard: &mut RoundRobinScheduler, tid: TaskId, sig: u8) -> bool {
     let bit = SignalState::sig_bit(sig);
     if bit == 0 {
         return false;
@@ -229,9 +229,7 @@ pub fn send_signal_locked(
 
 /// Returns true if the current task has any deliverable (pending & ~blocked)
 /// signals. Must be called with the scheduler lock held.
-pub fn has_pending_signal_locked(
-    guard: &mut crate::sched::round_robin::RoundRobinScheduler,
-) -> bool {
+pub fn has_pending_signal_locked(guard: &mut RoundRobinScheduler) -> bool {
     guard
         .current_task_mut()
         .and_then(|t| t.signals.as_ref())
@@ -260,7 +258,7 @@ enum Delivery {
 ///
 /// The frame is rewritten to run the signal's handler, or the task ends here
 /// if that is the signal's default action.
-pub extern "C" fn deliver_pending_signal(frame: &mut crate::arch::x86_64::syscall::SyscallFrame) {
+pub extern "C" fn deliver_pending_signal(frame: &mut SyscallFrame) {
     let delivery = with_current_task(|task| {
         Ok(task
             .signals
@@ -276,7 +274,7 @@ pub extern "C" fn deliver_pending_signal(frame: &mut crate::arch::x86_64::syscal
 
 /// Push a `SigFrame` + sigreturn trampoline onto the user stack and
 /// rewrite the frame to jump to the signal handler.
-const fn push_sigframe(frame: &mut crate::arch::x86_64::syscall::SyscallFrame, info: &DeliverInfo) {
+const fn push_sigframe(frame: &mut SyscallFrame, info: &DeliverInfo) {
     let user_rsp = frame.rsp;
 
     // Layout on user stack (growing downward):
@@ -289,14 +287,14 @@ const fn push_sigframe(frame: &mut crate::arch::x86_64::syscall::SyscallFrame, i
     // Align down for the trampoline.
     let trampoline_size = SIGRETURN_TRAMPOLINE.len();
     let trampoline_addr = (user_rsp as usize - trampoline_size) & !0xF; // 16-byte align
-    let sigframe_addr = trampoline_addr - core::mem::size_of::<SigFrame>();
+    let sigframe_addr = trampoline_addr - size_of::<SigFrame>();
     // Ensure 16-byte alignment for the sigframe (and thus RSP for the handler).
     let sigframe_addr = sigframe_addr & !0xF;
 
     // Write trampoline bytes.
     let tramp_ptr = trampoline_addr as *mut u8;
     unsafe {
-        core::ptr::copy_nonoverlapping(SIGRETURN_TRAMPOLINE.as_ptr(), tramp_ptr, trampoline_size);
+        ptr::copy_nonoverlapping(SIGRETURN_TRAMPOLINE.as_ptr(), tramp_ptr, trampoline_size);
     }
 
     // Write SigFrame.
@@ -336,7 +334,7 @@ const fn push_sigframe(frame: &mut crate::arch::x86_64::syscall::SyscallFrame, i
 /// Called from the `sys_sigreturn` handler. Reads the SigFrame from the
 /// current user RSP, restores the saved registers into the syscall frame,
 /// and restores the signal mask.
-pub fn do_sigreturn(frame: &mut crate::arch::x86_64::syscall::SyscallFrame) {
+pub fn do_sigreturn(frame: &mut SyscallFrame) {
     // The user RSP should point at the SigFrame (the handler did `ret`
     // which popped the restorer, then the trampoline called syscall, so
     // RSP is pointing past the trampoline call. We need to find the SigFrame.)
@@ -373,7 +371,7 @@ pub fn do_sigreturn(frame: &mut crate::arch::x86_64::syscall::SyscallFrame) {
 
     // Restore signal mask under scheduler lock.
     let saved_mask = sigframe.saved_mask;
-    let _ = crate::sched::with_current_task(|task| {
+    let _ = with_current_task(|task| {
         if let Some(ref mut sig_state) = task.signals {
             sig_state.blocked = saved_mask;
         }
@@ -387,5 +385,5 @@ pub fn do_sigreturn(frame: &mut crate::arch::x86_64::syscall::SyscallFrame) {
 /// Initialize the signal subsystem. Currently a no-op since all state
 /// is per-task, but reserves the slot for future global signal infrastructure.
 pub fn init() {
-    crate::println!("[signal] signal subsystem initialized");
+    println!("[signal] signal subsystem initialized");
 }

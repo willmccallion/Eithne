@@ -2,7 +2,10 @@ extern crate alloc;
 use alloc::string::String;
 
 use super::context::{InterruptFrame, TaskStack};
+use super::fd::FdTable;
 use super::traits::TaskId;
+use crate::arch::x86_64::KernelAddressSpace;
+use crate::ipc::signal::SignalState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
@@ -21,13 +24,13 @@ pub struct Task {
     pub name: &'static str,
     /// User-mode address space.  None for kernel threads.
     #[cfg(target_arch = "x86_64")]
-    pub aspace: Option<crate::arch::x86_64::KernelAddressSpace>,
+    pub aspace: Option<KernelAddressSpace>,
     /// Per-process file descriptor table. None for kernel threads.
-    pub fd_table: Option<super::fd::FdTable>,
+    pub fd_table: Option<FdTable>,
     /// Parent task ID (None for the init process and kernel threads).
     pub parent: Option<TaskId>,
     /// Per-task signal state. None for kernel threads.
-    pub signals: Option<crate::ipc::signal::SignalState>,
+    pub signals: Option<SignalState>,
     /// Current working directory. None for kernel threads.
     pub cwd: Option<String>,
     /// Current program break (end of heap). 0 for kernel threads.

@@ -10,7 +10,10 @@ pub mod syscall;
 
 pub use paging::KernelAddressSpace;
 
+use core::arch::asm;
+
 use super::traits::ArchPlatform;
+use crate::println;
 
 pub struct Platform;
 
@@ -23,27 +26,27 @@ impl ArchPlatform for Platform {
         gdt::init();
         idt::init();
         interrupts::init_pic();
-        crate::println!("[arch] enabling interrupts");
-        unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+        println!("[arch] enabling interrupts");
+        unsafe { asm!("sti", options(nomem, nostack)) };
     }
 
     fn halt() -> ! {
         loop {
             unsafe {
-                core::arch::asm!("hlt");
+                asm!("hlt");
             }
         }
     }
 
     fn enable_interrupts() {
         unsafe {
-            core::arch::asm!("sti", options(nomem, nostack));
+            asm!("sti", options(nomem, nostack));
         }
     }
 
     fn disable_interrupts() {
         unsafe {
-            core::arch::asm!("cli", options(nomem, nostack));
+            asm!("cli", options(nomem, nostack));
         }
     }
 

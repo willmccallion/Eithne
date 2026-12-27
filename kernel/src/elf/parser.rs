@@ -3,7 +3,7 @@
 //! Hand-rolled, no external crates. Validates headers and provides access
 //! to PT_LOAD program headers for the ELF loader.
 
-use core::mem;
+use core::{mem, slice};
 
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 
@@ -262,7 +262,7 @@ impl<'a> Elf64Info<'a> {
         let count = rela_sz / mem::size_of::<Elf64Rela>();
         // SAFETY: We validated bounds, Elf64Rela is repr(C).
         let slice = unsafe {
-            core::slice::from_raw_parts(self.data.as_ptr().add(file_off) as *const Elf64Rela, count)
+            slice::from_raw_parts(self.data.as_ptr().add(file_off) as *const Elf64Rela, count)
         };
 
         Some(slice)

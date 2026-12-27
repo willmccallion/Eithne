@@ -8,16 +8,26 @@
 //!   RDI, RSI, RDX, R10, R8, R9 = arguments 1-6
 //!   RAX = return value (negative errno on error)
 
-extern crate alloc;
-
-use core::arch::global_asm;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::arch::{asm, global_asm};
+use core::ptr;
 
 use abi::{Errno, OpenFlags, Syscall, SyscallResult, encode_result};
 
-use super::gdt::{KERNEL_CS, SYSRET_SELECTOR_BASE, USER_CS, USER_DS};
+use super::gdt::{KERNEL_CS, SYSRET_SELECTOR_BASE, USER_CS, USER_DS, set_rsp0};
 use super::paging::load_page_tables;
-use crate::ipc::signal::{deliver_pending_signal, do_sigreturn};
+use crate::elf::loader;
+use crate::elf::parser::Elf64Info;
+use crate::fs::vfs;
+use crate::ipc::pipe::pipe_close;
+use crate::ipc::signal::{SigAction, deliver_pending_signal, do_sigreturn};
+use crate::sched::context::{InterruptFrame, TaskStack};
+use crate::sched::fd::{FdKind, FdTable};
+use crate::sched::process::{Task, TaskState};
 use crate::syscall::dispatch::{copy_path_from_user, dispatch};
+use crate::{println, sched};
 
 // MSR addresses
 const MSR_STAR: u32 = 0xC000_0081;
@@ -39,7 +49,7 @@ unsafe fn rdmsr(msr: u32) -> u64 {
     let lo: u32;
     let hi: u32;
     unsafe {
-        core::arch::asm!(
+        asm!(
             "rdmsr",
             in("ecx") msr,
             out("eax") lo,
@@ -56,7 +66,7 @@ unsafe fn wrmsr(msr: u32, value: u64) {
     let lo = value as u32;
     let hi = (value >> 32) as u32;
     unsafe {
-        core::arch::asm!(
+        asm!(
             "wrmsr",
             in("ecx") msr,
             in("eax") lo,
@@ -88,7 +98,7 @@ pub fn init() {
         wrmsr(MSR_SFMASK, SFMASK);
     }
 
-    crate::println!(
+    println!(
         "[syscall] SYSCALL/SYSRET enabled, LSTAR={:#x}",
         syscall_entry as *const () as usize
     );
@@ -217,7 +227,7 @@ pub fn set_syscall_stack(rsp_top: u64) {
     unsafe {
         SYSCALL_KSTACK_TOP = rsp_top;
     }
-    super::gdt::set_rsp0(rsp_top);
+    set_rsp0(rsp_top);
 }
 
 /// Register state saved on the kernel stack by `syscall_entry`.
@@ -284,11 +294,8 @@ const USER_RFLAGS: u64 = 0x202;
 const USER_TASK_VECTOR: u64 = 0xFD;
 
 fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
-    use crate::sched::context::{InterruptFrame, TaskStack};
-    use crate::sched::process::{Task, TaskState};
-
     // Gather info from the current (parent) task under the scheduler lock.
-    let result = crate::sched::with_scheduler(|guard| {
+    let result = sched::with_scheduler(|guard| {
         let Some(cur) = guard.current_task_mut() else {
             return Err(Errno::NoMemory);
         };
@@ -307,7 +314,7 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
         // Clone FD table.
         let fdt = match cur.fd_table.as_ref() {
             Some(f) => f.clone_table(),
-            None => crate::sched::fd::FdTable::new_with_stdio(),
+            None => FdTable::new_with_stdio(),
         };
 
         // Clone signal state (inherit dispositions and blocked mask, clear pending).
@@ -359,7 +366,7 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
     });
 
     // Build child Task and add to scheduler.
-    let Some(child_id) = crate::sched::alloc_id() else {
+    let Some(child_id) = sched::alloc_id() else {
         return Err(Errno::NoMemory);
     };
 
@@ -377,7 +384,7 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
         brk: child_brk,
     };
 
-    crate::sched::add_task(child_task);
+    sched::add_task(child_task);
 
     Ok(child_id.0 as usize)
 }
@@ -391,10 +398,7 @@ const ARG_LEN_MAX: usize = 4096;
 ///
 /// Each entry is a pointer to a NUL-terminated C string. The array itself
 /// is terminated by a NULL pointer. Returns an empty Vec if `argv_ptr` is 0.
-fn copy_argv_from_user(argv_ptr: usize) -> Result<alloc::vec::Vec<alloc::string::String>, Errno> {
-    use alloc::string::String;
-    use alloc::vec::Vec;
-
+fn copy_argv_from_user(argv_ptr: usize) -> Result<Vec<String>, Errno> {
     /// Kernel virtual address boundary.
     const KERNEL_SPACE: usize = 0xFFFF_8000_0000_0000;
 
@@ -410,7 +414,7 @@ fn copy_argv_from_user(argv_ptr: usize) -> Result<alloc::vec::Vec<alloc::string:
     let array = argv_ptr as *const usize;
 
     for i in 0..ARGV_MAX {
-        let entry_addr = argv_ptr + i * core::mem::size_of::<usize>();
+        let entry_addr = argv_ptr + i * size_of::<usize>();
         if entry_addr >= KERNEL_SPACE {
             return Err(Errno::InvalidArgument);
         }
@@ -418,7 +422,7 @@ fn copy_argv_from_user(argv_ptr: usize) -> Result<alloc::vec::Vec<alloc::string:
         if str_ptr == 0 {
             break;
         }
-        match crate::syscall::dispatch::copy_path_from_user(str_ptr) {
+        match copy_path_from_user(str_ptr) {
             Ok(s) => {
                 if s.len() > ARG_LEN_MAX {
                     return Err(Errno::InvalidArgument);
@@ -439,7 +443,7 @@ fn copy_argv_from_user(argv_ptr: usize) -> Result<alloc::vec::Vec<alloc::string:
 ///   [padding to 8-byte alignment]
 ///   [argv[0] ptr] [argv[1] ptr] ... [NULL ptr]
 ///   [16-byte alignment padding]  <-- new RSP
-fn marshal_argv_on_stack(stack_top: u64, args: &[alloc::string::String]) -> (u64, usize, u64) {
+fn marshal_argv_on_stack(stack_top: u64, args: &[String]) -> (u64, usize, u64) {
     if args.is_empty() {
         return (stack_top, 0, 0);
     }
@@ -455,7 +459,7 @@ fn marshal_argv_on_stack(stack_top: u64, args: &[alloc::string::String]) -> (u64
         sp -= len as u64;
         let dst = sp as *mut u8;
         unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+            ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
             *dst.add(bytes.len()) = 0; // NUL terminator
         }
         string_addrs[i] = sp;
@@ -485,9 +489,6 @@ fn marshal_argv_on_stack(stack_top: u64, args: &[alloc::string::String]) -> (u64
 }
 
 fn exec(frame: &mut SyscallFrame) -> SyscallResult {
-    use crate::elf::loader;
-    use crate::elf::parser::Elf64Info;
-
     let path_ptr = frame.rdi as usize;
     let argv_ptr = frame.rsi as usize;
 
@@ -502,11 +503,11 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
     // Close close-on-exec FDs and swap address space.
     // Extract cloexec FdKinds under the scheduler lock, then close them
     // outside to avoid lock ordering issues (pipe_close may wake tasks).
-    let cloexec_fds = crate::sched::with_current_task(|task| {
+    let cloexec_fds = sched::with_current_task(|task| {
         let fds = if let Some(ref mut fdt) = task.fd_table {
             fdt.close_cloexec()
         } else {
-            alloc::vec::Vec::new()
+            Vec::new()
         };
 
         // SAFETY: the task owns the tables from here on, and they map the kernel.
@@ -520,8 +521,8 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
         // SIG_IGN dispositions are preserved across exec.
         if let Some(ref mut sig) = task.signals {
             for action in &mut sig.actions {
-                if let crate::ipc::signal::SigAction::Handler(_) = *action {
-                    *action = crate::ipc::signal::SigAction::Default;
+                if let SigAction::Handler(_) = *action {
+                    *action = SigAction::Default;
                 }
             }
             sig.pending = 0;
@@ -532,11 +533,11 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
     // Scheduler lock dropped — safe to close pipes/VFS handles.
     for kind in cloexec_fds {
         match kind {
-            crate::sched::fd::FdKind::Vfs(h) => {
-                let _ = crate::fs::vfs::close(h);
+            FdKind::Vfs(h) => {
+                let _ = vfs::close(h);
             }
-            crate::sched::fd::FdKind::Pipe(h) => {
-                crate::ipc::pipe::pipe_close(h);
+            FdKind::Pipe(h) => {
+                pipe_close(h);
             }
         }
     }
@@ -570,23 +571,23 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
 }
 
 /// Read an entire file into a Vec<u8> via the VFS.
-fn read_file_from_vfs(path: &str) -> Result<alloc::vec::Vec<u8>, Errno> {
-    let handle = crate::fs::vfs::open(path, OpenFlags::READ_ONLY)?;
+fn read_file_from_vfs(path: &str) -> Result<Vec<u8>, Errno> {
+    let handle = vfs::open(path, OpenFlags::READ_ONLY)?;
 
     // Get file size via stat.
-    let stat = crate::fs::vfs::stat(path)?;
+    let stat = vfs::stat(path)?;
     let size = stat.size as usize;
 
-    let mut data = alloc::vec![0u8; size];
+    let mut data = vec![0u8; size];
     let mut offset = 0;
     while offset < size {
-        let n = crate::fs::vfs::read(handle, &mut data[offset..])?;
+        let n = vfs::read(handle, &mut data[offset..])?;
         if n == 0 {
             break;
         }
         offset += n;
     }
-    crate::fs::vfs::close(handle)?;
+    vfs::close(handle)?;
 
     Ok(data)
 }

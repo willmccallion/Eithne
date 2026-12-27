@@ -1,4 +1,5 @@
 use core::cell::UnsafeCell;
+use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 const UNINIT: u8 = 0;
@@ -40,7 +41,7 @@ impl<T> Once<T> {
         } else {
             // Another thread is initializing — spin until complete.
             while self.state.load(Ordering::Acquire) != COMPLETE {
-                core::hint::spin_loop();
+                spin_loop();
             }
         }
         unsafe { (*self.data.get()).as_ref().unwrap_unchecked() }

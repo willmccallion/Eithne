@@ -4,29 +4,31 @@
 //! space. Handles relocation when the ELF's linked addresses conflict with
 //! the kernel identity map.
 
+use core::ptr;
+
 use crate::arch::x86_64::paging::KernelAddressSpace;
 use crate::mm::addr::{PAGE_SIZE, VirtAddr, phys_to_virt};
-use crate::mm::traits::{PageFlags, PageMapper};
+use crate::mm::traits::{MapError, PageFlags, PageMapper};
 
-use super::parser::{Elf64Info, Elf64Phdr, PF_W, PF_X, R_X86_64_RELATIVE};
+use super::parser::{Elf64Info, Elf64Phdr, ElfParseError, PF_W, PF_X, R_X86_64_RELATIVE};
 
 #[derive(Debug)]
 pub enum ElfLoadError {
-    Parse(super::parser::ElfParseError),
+    Parse(ElfParseError),
     NoFreeUserSlot,
-    Map(crate::mm::traits::MapError),
+    Map(MapError),
     BadSegmentData,
     Relocation,
 }
 
-impl From<super::parser::ElfParseError> for ElfLoadError {
-    fn from(e: super::parser::ElfParseError) -> Self {
+impl From<ElfParseError> for ElfLoadError {
+    fn from(e: ElfParseError) -> Self {
         Self::Parse(e)
     }
 }
 
-impl From<crate::mm::traits::MapError> for ElfLoadError {
-    fn from(e: crate::mm::traits::MapError) -> Self {
+impl From<MapError> for ElfLoadError {
+    fn from(e: MapError) -> Self {
         Self::Map(e)
     }
 }
@@ -158,7 +160,7 @@ fn map_segment(
                 unsafe {
                     let dst = page_ptr.add(dst_offset);
                     let src = file_data[file_copied..file_copied + copy_len].as_ptr();
-                    core::ptr::copy_nonoverlapping(src, dst, copy_len);
+                    ptr::copy_nonoverlapping(src, dst, copy_len);
                 }
                 file_copied += copy_len;
             }

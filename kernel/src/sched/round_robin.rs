@@ -9,6 +9,7 @@ use crate::arch::x86_64::paging::kernel_cr3;
 use crate::ipc::signal::{SIGCHLD, send_signal_locked};
 use crate::mm::PhysAddr;
 
+use super::fd::FdTable;
 use super::process::{Task, TaskState};
 use super::traits::{Scheduler, TaskId};
 
@@ -126,7 +127,7 @@ impl RoundRobinScheduler {
     ///
     /// Returns `None` if there is no current task or it has no fd table
     /// (kernel threads).
-    pub fn current_fd_table(&mut self) -> Option<&mut super::fd::FdTable> {
+    pub fn current_fd_table(&mut self) -> Option<&mut FdTable> {
         self.current.as_mut().and_then(|t| t.fd_table.as_mut())
     }
 

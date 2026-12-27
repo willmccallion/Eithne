@@ -1,6 +1,9 @@
 pub mod console;
 pub mod font;
 
+use core::cmp::min;
+use core::ptr;
+
 use crate::mm::addr::{PhysAddr, phys_to_virt};
 use crate::sync::{IrqSpinlock, Once};
 
@@ -56,7 +59,7 @@ fn put_pixel(fb: &FrameBuffer, x: usize, y: usize, r: u8, g: u8, b: u8) {
     unsafe {
         let dst = fb.ptr.add(offset);
         #[allow(clippy::volatile_composites)]
-        core::ptr::write_volatile(dst as *mut [u8; 4], pixel);
+        ptr::write_volatile(dst as *mut [u8; 4], pixel);
     }
 }
 
@@ -68,13 +71,13 @@ fn fill_rect(fb: &FrameBuffer, x: usize, y: usize, w: usize, h: usize, r: u8, g:
     } else {
         (b as u32) << 16 | (g as u32) << 8 | r as u32
     };
-    for row in y..core::cmp::min(y + h, fb.height) {
+    for row in y..min(y + h, fb.height) {
         let row_start = (row * fb.stride + x) * 4;
-        for col in 0..core::cmp::min(w, fb.width.saturating_sub(x)) {
+        for col in 0..min(w, fb.width.saturating_sub(x)) {
             let offset = row_start + col * 4;
             unsafe {
                 #[allow(clippy::cast_ptr_alignment)]
-                core::ptr::write_volatile(fb.ptr.add(offset) as *mut u32, pixel);
+                ptr::write_volatile(fb.ptr.add(offset) as *mut u32, pixel);
             }
         }
     }
@@ -101,7 +104,7 @@ fn scroll_up(fb: &FrameBuffer, rows_px: usize, bg_r: u8, bg_g: u8, bg_b: u8) {
 
     unsafe {
         // memmove: source and destination overlap.
-        core::ptr::copy(fb.ptr.add(src_offset), fb.ptr, copy_bytes);
+        ptr::copy(fb.ptr.add(src_offset), fb.ptr, copy_bytes);
     }
 
     // Clear the bottom band.

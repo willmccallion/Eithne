@@ -3,6 +3,8 @@
 #![no_std]
 #![no_main]
 
+use core::slice;
+
 use libsys::io::{print, print_bytes, print_error, println};
 use libsys::path::bytes_to_str;
 use libsys::syscall::{sys_exit, sys_unlink};
@@ -18,7 +20,7 @@ const unsafe fn get_arg(argv: *const *const u8, index: usize) -> Option<&'static
         while *ptr.add(len) != 0 {
             len += 1;
         }
-        Some(core::slice::from_raw_parts(ptr, len))
+        Some(slice::from_raw_parts(ptr, len))
     }
 }
 

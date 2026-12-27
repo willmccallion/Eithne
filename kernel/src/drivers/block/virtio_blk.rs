@@ -4,6 +4,7 @@
 //! Discovers the device via PCI, negotiates features, and provides
 //! `read_block`/`write_block` through the `BlockDevice` trait.
 
+use core::hint::spin_loop;
 use core::ptr;
 use core::sync::atomic::{Ordering, fence};
 
@@ -11,6 +12,7 @@ use crate::drivers::pci;
 use crate::drivers::traits::{BlockDevice, Driver, IoError};
 use crate::mm::addr::{PhysAddr, VirtAddr, phys_to_virt};
 use crate::mm::frame;
+use crate::println;
 use crate::sync::{IrqSpinlock, Once};
 
 use super::virtqueue::{SplitVirtqueue, VirtqBuf};
@@ -281,7 +283,7 @@ impl VirtioBlkDevice {
         let bufs = [
             VirtqBuf {
                 phys: inner.hdr_phys.as_u64(),
-                len: core::mem::size_of::<VirtioBlkReqHeader>() as u32,
+                len: size_of::<VirtioBlkReqHeader>() as u32,
                 device_writable: false,
             },
             VirtqBuf {
@@ -313,7 +315,7 @@ impl VirtioBlkDevice {
             if polls >= POLL_TIMEOUT {
                 return Err(IoError::Timeout);
             }
-            core::hint::spin_loop();
+            spin_loop();
         }
 
         // Check status byte.
@@ -385,11 +387,9 @@ impl VirtioBlkDevice {
         let addr = pci::find_device(VIRTIO_VENDOR_ID, VIRTIO_BLK_DEVICE_ID_LEGACY)
             .or_else(|| pci::find_device(VIRTIO_VENDOR_ID, VIRTIO_BLK_DEVICE_ID_MODERN))?;
 
-        crate::println!(
+        println!(
             "[virtio-blk] found device at {:02x}:{:02x}.{}",
-            addr.bus,
-            addr.device,
-            addr.function,
+            addr.bus, addr.device, addr.function,
         );
 
         // Enable PCI bus mastering (bit 2 of Command register).
@@ -409,7 +409,7 @@ impl VirtioBlkDevice {
         // 1. Reset.
         Self::write_status(cfg, 0);
         while Self::read_status(cfg) != 0 {
-            core::hint::spin_loop();
+            spin_loop();
         }
 
         // 2. Acknowledge.
@@ -448,7 +448,7 @@ impl VirtioBlkDevice {
         fence(Ordering::SeqCst);
 
         if Self::read_status(cfg) & VIRTIO_STATUS_FEATURES_OK == 0 {
-            crate::println!("[virtio-blk] device refused features");
+            println!("[virtio-blk] device refused features");
             return None;
         }
 
@@ -457,7 +457,7 @@ impl VirtioBlkDevice {
         #[allow(clippy::cast_ptr_alignment)]
         let dev_cfg = caps.device_cfg.cast_const().cast::<VirtioBlkConfig>();
         let capacity = unsafe { ptr::read_volatile(&(*dev_cfg).capacity) };
-        crate::println!(
+        println!(
             "[virtio-blk] capacity: {} sectors ({} MiB)",
             capacity,
             capacity * SECTOR_SIZE as u64 / (1024 * 1024),
@@ -499,7 +499,7 @@ impl VirtioBlkDevice {
                 | VIRTIO_STATUS_DRIVER_OK,
         );
 
-        crate::println!("[virtio-blk] device initialized, queue_size={}", queue_size);
+        println!("[virtio-blk] device initialized, queue_size={}", queue_size);
 
         Some(Self {
             inner: IrqSpinlock::new(VirtioBlkInner {
@@ -525,7 +525,7 @@ pub fn init() {
     if let Some(dev) = VirtioBlkDevice::probe() {
         let _ = VIRTIO_BLK.call_once(|| dev);
     } else {
-        crate::println!("[virtio-blk] no device found");
+        println!("[virtio-blk] no device found");
     }
 }
 

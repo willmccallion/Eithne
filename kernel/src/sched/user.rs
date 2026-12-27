@@ -3,11 +3,16 @@
 //! Parses an ELF64 binary, maps its segments into a new user address space,
 //! and creates a ring-3 task.
 
+use alloc::string::String;
+
 use crate::arch::x86_64::gdt::{USER_CS, USER_DS};
 use crate::elf::loader;
 use crate::elf::parser::Elf64Info;
+use crate::ipc::signal::SignalState;
+use crate::println;
 
 use super::context::{InterruptFrame, TaskStack};
+use super::fd::FdTable;
 use super::process::{Task, TaskState};
 use super::traits::TaskId;
 
@@ -24,7 +29,7 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
     let elf = match Elf64Info::parse(elf_data) {
         Ok(e) => e,
         Err(e) => {
-            crate::println!("[user] ELF parse error: {:?}", e);
+            println!("[user] ELF parse error: {:?}", e);
             return None;
         }
     };
@@ -33,7 +38,7 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
     let loaded = match loader::load_elf(&elf) {
         Ok(l) => l,
         Err(e) => {
-            crate::println!("[user] ELF load error: {:?}", e);
+            println!("[user] ELF load error: {:?}", e);
             return None;
         }
     };
@@ -67,10 +72,9 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
         ss: USER_DS.into(),
     });
 
-    crate::println!(
+    println!(
         "[user] ELF loaded: entry={:#x} stack_top={:#x}",
-        loaded.entry_point,
-        loaded.stack_top
+        loaded.entry_point, loaded.stack_top
     );
 
     // 5. Build the Task.
@@ -81,10 +85,10 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
         stack,
         name,
         aspace: Some(loaded.aspace),
-        fd_table: Some(super::fd::FdTable::new_with_stdio()),
+        fd_table: Some(FdTable::new_with_stdio()),
         parent: None,
-        signals: Some(crate::ipc::signal::SignalState::new()),
-        cwd: Some(alloc::string::String::from("/")),
+        signals: Some(SignalState::new()),
+        cwd: Some(String::from("/")),
         brk: loaded.brk,
     })
 }

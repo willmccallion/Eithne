@@ -1,9 +1,12 @@
+use core::hint::spin_loop;
 use core::panic::PanicInfo;
+
+use crate::println;
 
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
-    crate::println!("[eithne] KERNEL PANIC: {}", info);
+    println!("[eithne] KERNEL PANIC: {}", info);
     loop {
-        core::hint::spin_loop();
+        spin_loop();
     }
 }

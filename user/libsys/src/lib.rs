@@ -14,6 +14,9 @@ pub mod syscall;
 
 mod heap;
 
+use core::arch::naked_asm;
+use core::panic::PanicInfo;
+
 pub use abi::{DirEntry, Errno, FileType, OpenFlags, Signal, Stat, WaitStatus, decode_result};
 
 // Provide _start entry point and panic handler for all user binaries.
@@ -25,11 +28,11 @@ pub use abi::{DirEntry, Errno, FileType, OpenFlags, Signal, Stat, WaitStatus, de
 #[unsafe(no_mangle)]
 #[unsafe(naked)]
 extern "C" fn _start() -> ! {
-    core::arch::naked_asm!("call main", "ud2")
+    naked_asm!("call main", "ud2")
 }
 
 #[panic_handler]
-fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+fn panic(_info: &PanicInfo<'_>) -> ! {
     io::print("panic!\n");
     syscall::sys_exit(1);
 }

@@ -112,7 +112,7 @@ pub fn split_first(input: &[u8]) -> (&[u8], &[u8]) {
 /// Convert a byte slice to a `&str` (unchecked, input is ASCII from our line reader).
 #[must_use]
 pub const fn bytes_to_str(b: &[u8]) -> &str {
-    unsafe { core::str::from_utf8_unchecked(b) }
+    unsafe { str::from_utf8_unchecked(b) }
 }
 
 /// Trim leading and trailing whitespace from a byte slice.

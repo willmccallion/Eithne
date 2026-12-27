@@ -4,11 +4,12 @@
 //! ignored. We still need valid code/data segment descriptors and a TSS
 //! for interrupt stack switching.
 
+use core::arch::asm;
 use core::cell::UnsafeCell;
 
 use kernel_core::buddy::Order;
 
-use crate::mm;
+use crate::{mm, println};
 
 /// Segment selectors (byte offsets into the GDT).
 pub const KERNEL_CS: u16 = 0x08;
@@ -92,7 +93,7 @@ impl Tss {
             ist: [0; 7],
             _reserved2: 0,
             _reserved3: 0,
-            iomap_base: core::mem::size_of::<Self>() as u16,
+            iomap_base: size_of::<Self>() as u16,
         }
     }
 }
@@ -100,7 +101,7 @@ impl Tss {
 /// Build the two u64 halves of a 64-bit TSS descriptor.
 fn tss_descriptor(tss: &Tss) -> (u64, u64) {
     let base = tss as *const Tss as u64;
-    let limit = (core::mem::size_of::<Tss>() - 1) as u64;
+    let limit = (size_of::<Tss>() - 1) as u64;
 
     let mut low: u64 = 0;
     low |= limit & 0xFFFF; // limit 0:15
@@ -145,7 +146,7 @@ struct GdtPointer {
 /// Must be called after mm::init() (needs frame allocator for IST stacks).
 #[allow(clippy::expect_used)] // OOM during boot is unrecoverable — panic is the only option.
 pub fn init() {
-    crate::println!("[gdt] initializing");
+    println!("[gdt] initializing");
 
     let order = Order::containing(IST_STACK_PAGES).expect("IST stacks exceed the largest block");
     let ist1_bottom = mm::frame::alloc_pages(order).expect("failed to allocate IST1 stack");
@@ -180,7 +181,7 @@ pub fn init() {
         base: entries.as_ptr() as u64,
     };
     unsafe {
-        core::arch::asm!("lgdt [{}]", in(reg) &gdtr, options(nostack));
+        asm!("lgdt [{}]", in(reg) &gdtr, options(nostack));
     }
 
     // Reload segment registers.
@@ -188,16 +189,12 @@ pub fn init() {
 
     // Load TSS.
     unsafe {
-        core::arch::asm!("ltr {0:x}", in(reg) TSS_SEL, options(nostack, nomem));
+        asm!("ltr {0:x}", in(reg) TSS_SEL, options(nostack, nomem));
     }
 
-    crate::println!(
+    println!(
         "[gdt] loaded - CS={:#x} DS={:#x} TSS={:#x} IST1={:#x} IST2={:#x}",
-        KERNEL_CS,
-        KERNEL_DS,
-        TSS_SEL,
-        ist1_top,
-        ist2_top
+        KERNEL_CS, KERNEL_DS, TSS_SEL, ist1_top, ist2_top
     );
 }
 
@@ -214,7 +211,7 @@ pub fn set_rsp0(rsp0: u64) {
 /// Reload CS via far return and set DS/SS/ES to kernel data selector.
 fn reload_segments() {
     unsafe {
-        core::arch::asm!(
+        asm!(
             "push {kcs}",
             "lea {tmp}, [rip + 2f]",
             "push {tmp}",

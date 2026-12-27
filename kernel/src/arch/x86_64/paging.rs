@@ -9,10 +9,13 @@
 //! be the only place that needs updating.
 
 use core::arch::asm;
+use core::ptr;
 
-use crate::mm::addr::{PhysAddr, VirtAddr, phys_to_virt, virt_to_phys};
+use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt, virt_to_phys};
+use crate::mm::frame;
+use crate::mm::layout::KERNEL_VIRT_BASE;
 use crate::mm::traits::{AddressSpace, MapError, PageFlags, PageMapper, UnmapError};
-use crate::mm::{addr::PAGE_SIZE, frame};
+use crate::println;
 use crate::sync::Once;
 
 /// Boot-time CR3 snapshot, taken before any user processes are created.
@@ -198,8 +201,8 @@ impl KernelAddressSpace {
     /// User pages must be mapped into regions that don't overlap with
     /// existing kernel/UEFI mappings — use `find_free_user_base()` to pick
     /// a safe virtual address range.
-    pub fn new_with_kernel_mappings() -> Result<Self, crate::mm::traits::MapError> {
-        let new = Self::new().ok_or(crate::mm::traits::MapError::FrameAllocationFailed)?;
+    pub fn new_with_kernel_mappings() -> Result<Self, MapError> {
+        let new = Self::new().ok_or(MapError::FrameAllocationFailed)?;
 
         // Use the boot-time PML4 snapshot so we get kernel + UEFI identity
         // mappings but never leak user-space entries from the running process.
@@ -287,7 +290,7 @@ impl KernelAddressSpace {
                         unsafe {
                             let src = phys_to_virt(e1.phys_addr()).as_ptr::<u8>();
                             let dst = phys_to_virt(copy).as_mut_ptr::<u8>();
-                            core::ptr::copy_nonoverlapping(src, dst, PAGE_SIZE);
+                            ptr::copy_nonoverlapping(src, dst, PAGE_SIZE);
                         }
                     }
                 }
@@ -613,8 +616,6 @@ const fn vaddr_from_indices(pml4: usize, pdpt: usize, pd: usize, pt: usize) -> u
 /// minimal page table overhead: one PDPT per 512 GiB, one entry per GiB.
 #[allow(clippy::expect_used)] // OOM during early boot is unrecoverable — panic is the only option.
 pub fn init_higher_half(max_phys: u64) {
-    use crate::mm::layout::KERNEL_VIRT_BASE;
-
     // Round max_phys up to the next 1 GiB boundary.
     const GIB: u64 = 1 << 30;
     let gib_count = max_phys.div_ceil(GIB) as usize;
@@ -675,10 +676,9 @@ pub fn init_higher_half(max_phys: u64) {
         asm!("mov cr3, {}", in(reg) pml4_phys.as_u64(), options(nomem, nostack));
     }
 
-    crate::println!(
+    println!(
         "[paging] higher-half direct map: {} GiB at {:#x}",
-        gib_count,
-        KERNEL_VIRT_BASE,
+        gib_count, KERNEL_VIRT_BASE,
     );
 }
 
@@ -715,5 +715,5 @@ pub fn test_paging() {
     // SAFETY: the only mapping of the frame was just removed.
     unsafe { frame::dealloc_frame(test_phys) };
 
-    crate::println!("[paging] page table smoke test passed");
+    println!("[paging] page table smoke test passed");
 }

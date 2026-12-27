@@ -4,6 +4,7 @@
 #![no_main]
 
 use core::mem::MaybeUninit;
+use core::slice;
 
 use libsys::io::{CLR_BLUE, CLR_RESET, print, print_bytes, print_error};
 use libsys::path::bytes_to_str;
@@ -23,7 +24,7 @@ const unsafe fn get_arg(argv: *const *const u8, index: usize) -> Option<&'static
         while *ptr.add(len) != 0 {
             len += 1;
         }
-        Some(core::slice::from_raw_parts(ptr, len))
+        Some(slice::from_raw_parts(ptr, len))
     }
 }
 

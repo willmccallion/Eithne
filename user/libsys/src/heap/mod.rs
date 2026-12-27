@@ -9,6 +9,7 @@ pub mod bump;
 pub mod dlmalloc;
 
 use core::alloc::{GlobalAlloc, Layout};
+use core::ptr;
 
 /// Trait for user-space heap allocators.
 ///
@@ -37,7 +38,7 @@ pub trait Allocator {
             let new_ptr = self.alloc(new_layout);
             if !new_ptr.is_null() {
                 let copy_size = old_layout.size().min(new_size);
-                core::ptr::copy_nonoverlapping(ptr, new_ptr, copy_size);
+                ptr::copy_nonoverlapping(ptr, new_ptr, copy_size);
                 self.dealloc(ptr, old_layout);
             }
             new_ptr

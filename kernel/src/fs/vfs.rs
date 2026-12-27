@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 
 use abi::{DirEntry, Errno, OpenFlags, Stat};
 
+use crate::println;
 use crate::sync::{IrqSpinlock, Once};
 
 use super::ramfs::RamFs;
@@ -96,7 +97,7 @@ impl Vfs {
 
     fn mount(&self, path: &str, fs: Box<dyn FileSystem + Send + Sync>) {
         let mut inner = self.inner.lock();
-        crate::println!("[vfs] mounting '{}' at {}", fs.name(), path);
+        println!("[vfs] mounting '{}' at {}", fs.name(), path);
         inner.mounts.push(MountPoint {
             path: String::from(path),
             fs,

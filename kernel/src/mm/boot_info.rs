@@ -4,6 +4,9 @@
 //! We copy the relevant data into a fixed-size static array so it can be used
 //! after UEFI boot services memory is reclaimed.
 
+use uefi::boot::MemoryType;
+use uefi::mem::memory_map::{MemoryMap, MemoryMapOwned};
+
 use super::addr::{MemoryRegion, PAGE_SIZE, PhysAddr};
 
 /// Maximum number of usable memory regions we expect from UEFI.
@@ -23,10 +26,7 @@ impl BootMemoryInfo {
     ///
     /// Extracts all usable regions (CONVENTIONAL, BOOT_SERVICES_CODE/DATA),
     /// skipping the first 1 MiB to avoid legacy BIOS areas.
-    pub fn from_uefi_mmap(mmap: &uefi::mem::memory_map::MemoryMapOwned) -> Self {
-        use uefi::boot::MemoryType;
-        use uefi::mem::memory_map::MemoryMap;
-
+    pub fn from_uefi_mmap(mmap: &MemoryMapOwned) -> Self {
         let mut info = Self {
             regions: [MemoryRegion::EMPTY; MAX_MEMORY_REGIONS],
             region_count: 0,

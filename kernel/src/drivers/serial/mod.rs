@@ -3,8 +3,11 @@
 //! Provides a kernel-global ring buffer that the COM1 RX interrupt handler
 //! fills and `sys_read` drains.
 
+use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use crate::ipc::signal::SIGINT;
+use crate::sched::{self, TaskId};
 use crate::sync::{IrqSpinlock, Once};
 
 const BUF_SIZE: usize = 256;
@@ -72,10 +75,7 @@ pub fn push_byte(byte: u8) {
     if byte == CTRL_C {
         let tid = SERIAL_READER_TID.load(Ordering::Acquire);
         if tid != 0 {
-            let _ = crate::sched::send_signal_to(
-                crate::sched::traits::TaskId(tid),
-                crate::ipc::signal::SIGINT,
-            );
+            let _ = sched::send_signal_to(TaskId(tid), SIGINT);
         }
         return;
     }
@@ -100,7 +100,7 @@ pub fn read(out: &mut [u8], max: usize) -> usize {
         // buffer whose physical page is only reachable through the current
         // page table; a plain store could theoretically be reordered or
         // eliminated.
-        unsafe { core::ptr::write_volatile(&mut out[count], byte) };
+        unsafe { ptr::write_volatile(&mut out[count], byte) };
         count += 1;
     }
     count

@@ -13,16 +13,17 @@ use core::cell::UnsafeCell;
 use core::ptr;
 
 use super::Allocator;
+use crate::syscall::sys_sbrk;
 
 /// Minimum alignment for all allocations (8 bytes on 64-bit).
 const ALIGNMENT: usize = 8;
 
 /// Chunk header overhead: one `usize` for the size field.
-const CHUNK_OVERHEAD: usize = core::mem::size_of::<usize>();
+const CHUNK_OVERHEAD: usize = size_of::<usize>();
 
 /// Minimum chunk size: header + forward pointer + backward pointer + prev_size footer.
 /// This ensures free chunks have room for the doubly-linked list pointers.
-const MIN_CHUNK_SIZE: usize = 4 * core::mem::size_of::<usize>();
+const MIN_CHUNK_SIZE: usize = 4 * size_of::<usize>();
 
 /// Number of small bins.  Bin `i` holds chunks of exactly `(i + 2) * ALIGNMENT` bytes.
 /// Covers chunk sizes from `MIN_CHUNK_SIZE` (32) to `(NSMALLBINS + 1) * ALIGNMENT` (264).
@@ -122,7 +123,7 @@ impl Chunk {
         unsafe {
             let size = self.chunk_size();
             let footer = (self as *const Self as *mut usize)
-                .add(size / core::mem::size_of::<usize>())
+                .add(size / size_of::<usize>())
                 .sub(1);
             *footer = size;
         }
@@ -174,7 +175,7 @@ impl BinHead {
 
     unsafe fn is_empty(&self) -> bool {
         let self_as_chunk = self as *const Self as *const Chunk;
-        core::ptr::eq(self.fd.cast_const(), self_as_chunk)
+        ptr::eq(self.fd.cast_const(), self_as_chunk)
     }
 
     const fn as_chunk_ptr(&mut self) -> *mut Chunk {
@@ -370,7 +371,7 @@ impl DlMallocState {
 
     unsafe fn grow_heap(&mut self, needed: usize) -> bool {
         let grow = needed.max(MIN_SBRK_SIZE);
-        let base = crate::syscall::sys_sbrk(grow as isize);
+        let base = sys_sbrk(grow as isize);
         if base.is_null() {
             return false;
         }
@@ -397,7 +398,7 @@ impl DlMallocState {
             self.init();
 
             // Compute the chunk size we need.
-            size = size.max(core::mem::size_of::<usize>() * 2);
+            size = size.max(size_of::<usize>() * 2);
             size = (size + CHUNK_OVERHEAD + ALIGNMENT - 1) & !(ALIGNMENT - 1);
             if size < MIN_CHUNK_SIZE {
                 size = MIN_CHUNK_SIZE;

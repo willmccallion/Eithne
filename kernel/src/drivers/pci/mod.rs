@@ -6,6 +6,8 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
+use crate::arch::x86_64::io::{inl, outl};
+use crate::println;
 use crate::sync::{IrqSpinlock, Once};
 
 /// I/O port for PCI configuration address register.
@@ -103,8 +105,8 @@ const fn config_addr(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
 pub fn config_read32(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
     let addr = config_addr(bus, device, function, offset);
     unsafe {
-        crate::arch::x86_64::io::outl(CONFIG_ADDRESS, addr);
-        crate::arch::x86_64::io::inl(CONFIG_DATA)
+        outl(CONFIG_ADDRESS, addr);
+        inl(CONFIG_DATA)
     }
 }
 
@@ -112,8 +114,8 @@ pub fn config_read32(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
 pub fn config_write32(bus: u8, device: u8, function: u8, offset: u8, value: u32) {
     let addr = config_addr(bus, device, function, offset);
     unsafe {
-        crate::arch::x86_64::io::outl(CONFIG_ADDRESS, addr);
-        crate::arch::x86_64::io::outl(CONFIG_DATA, value);
+        outl(CONFIG_ADDRESS, addr);
+        outl(CONFIG_DATA, value);
     }
 }
 
@@ -287,7 +289,7 @@ pub fn init() {
     let _ = PCI_DEVICES.call_once(|| {
         let devices = enumerate();
         for dev in &devices {
-            crate::println!(
+            println!(
                 "[pci] {:02x}:{:02x}.{} vendor={:#06x} device={:#06x} class={:02x}:{:02x}",
                 dev.address.bus,
                 dev.address.device,
@@ -298,7 +300,7 @@ pub fn init() {
                 dev.subclass,
             );
         }
-        crate::println!("[pci] {} device(s) found", devices.len());
+        println!("[pci] {} device(s) found", devices.len());
         IrqSpinlock::new(devices)
     });
 }

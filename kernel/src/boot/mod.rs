@@ -24,6 +24,7 @@ use crate::drivers::pci::PciAddress;
 use crate::drivers::{fb, pci, virtio};
 use crate::mm::addr::{MemoryRegion, PhysAddr};
 use crate::mm::frame;
+use crate::mm::memory_map::firmware_regions;
 use crate::sched::stack::TaskStack;
 use crate::{fs, println, process, sched};
 
@@ -47,15 +48,17 @@ struct Firmware {
     image: MemoryRegion,
 }
 
-/// The kernel has the memory to itself, and a heap.
+/// The firmware is gone, and the kernel has a heap.
 struct OwnMemory {
     image: MemoryRegion,
+    firmware_memory: Vec<MemoryRegion>,
 }
 
 /// The kernel reaches the memory of devices, and has dropped the firmware's
 /// mappings.
 struct DevicesMapped {
     devices: Vec<PciAddress>,
+    firmware_memory: Vec<MemoryRegion>,
 }
 
 /// Devices work, and interrupts have handlers.
@@ -111,12 +114,10 @@ impl Machine<Firmware> {
         // SAFETY: the firmware is gone, and the direct map was just added.
         unsafe { frame::init(&map) }
             .map_err(|errno| BootError::Kernel("manage the memory", errno))?;
-        println!(
-            "[boot] {} pages of memory are free",
-            frame::free_page_count()
-        );
-        let image = self.stage.image;
-        Ok(self.with_stage(OwnMemory { image }))
+        Ok(self.advance(|stage| OwnMemory {
+            image: stage.image,
+            firmware_memory: firmware_regions(&map).collect(),
+        }))
     }
 }
 
@@ -139,20 +140,32 @@ impl Machine<OwnMemory> {
         // SAFETY: as above.
         unsafe { paging::extend_direct_map(end) }
             .map_err(|error| BootError::Kernel("map the devices", Errno::from(error)))?;
-        Ok(self.with_stage(DevicesMapped { devices }))
+        Ok(self.advance(|stage| DevicesMapped {
+            devices,
+            firmware_memory: stage.firmware_memory,
+        }))
     }
 }
 
 impl Machine<DevicesMapped> {
     fn start_devices(self) -> Machine<Running> {
         init_interrupts();
+        for region in &self.stage.firmware_memory {
+            // SAFETY: the kernel has its own stack, page tables and interrupt
+            // tables now, so it uses nothing of the firmware's any more.
+            unsafe { frame::add(*region) };
+        }
+        println!(
+            "[boot] {} pages of memory are free",
+            frame::free_page_count()
+        );
         virtio::init(&self.stage.devices);
         if let Some(info) = &self.framebuffer {
             // SAFETY: the firmware described it and is gone, and this stage has
             // it in the direct map.
             unsafe { fb::init(info) };
         }
-        self.with_stage(Running)
+        self.advance(|_| Running)
     }
 }
 
@@ -174,11 +187,11 @@ impl Machine<Running> {
 }
 
 impl<Stage> Machine<Stage> {
-    fn with_stage<Next>(self, stage: Next) -> Machine<Next> {
+    fn advance<Next>(self, next: impl FnOnce(Stage) -> Next) -> Machine<Next> {
         Machine {
             programs: self.programs,
             framebuffer: self.framebuffer,
-            stage,
+            stage: next(self.stage),
         }
     }
 }

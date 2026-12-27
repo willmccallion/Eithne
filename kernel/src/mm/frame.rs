@@ -4,7 +4,7 @@ use abi::Errno;
 use kernel_core::buddy::{BuddyAllocator, Order};
 use uefi::mem::memory_map::MemoryMap;
 
-use super::addr::{PAGE_SIZE, PhysAddr, phys_to_virt};
+use super::addr::{MemoryRegion, PAGE_SIZE, PhysAddr, phys_to_virt};
 use super::layout::DIRECT_MAP_START;
 use super::memory_map::{free_regions, managed_region};
 use crate::sync::{IrqSpinlock, Once};
@@ -22,6 +22,18 @@ pub unsafe fn init(map: &impl MemoryMap) -> Result<(), Errno> {
     let allocator = unsafe { BuddyAllocator::new(&managed, DIRECT_MAP_START, free_regions(map)) };
     let _ = FRAME_ALLOCATOR.set(IrqSpinlock::new(allocator.ok_or(Errno::NoMemory)?));
     Ok(())
+}
+
+/// Hand out the memory in `region` too from here on.
+///
+/// # Safety
+/// The region must be manageable memory that the allocator does not have yet,
+/// and nothing may use it any more.
+pub unsafe fn add(region: MemoryRegion) {
+    if let Some(allocator) = FRAME_ALLOCATOR.get() {
+        // SAFETY: the caller guarantees the same.
+        unsafe { allocator.lock().add(region) };
+    }
 }
 
 /// Allocate a single 4 KiB frame.

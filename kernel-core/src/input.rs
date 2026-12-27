@@ -1,13 +1,13 @@
 //! What was typed at the console and not read yet.
 
+use crate::ring_buffer::RingBuffer;
+
 const CAPACITY: usize = 256;
 
 /// Holds typed bytes until a program reads them.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct InputBuffer {
-    bytes: [u8; CAPACITY],
-    start: usize,
-    length: usize,
+    typed: RingBuffer<CAPACITY>,
     is_interrupted: bool,
 }
 
@@ -25,24 +25,19 @@ impl InputBuffer {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            bytes: [0; CAPACITY],
-            start: 0,
-            length: 0,
+            typed: RingBuffer::new(),
             is_interrupted: false,
         }
     }
 
     /// Adds a byte, or drops it if the buffer is full.
-    pub const fn push(&mut self, byte: u8) {
-        if self.length < CAPACITY {
-            self.bytes[(self.start + self.length) % CAPACITY] = byte;
-            self.length += 1;
-        }
+    pub fn push(&mut self, byte: u8) {
+        let _ = self.typed.write(&[byte]);
     }
 
     /// Replaces what was typed so far by a request to interrupt the reader.
     pub const fn interrupt(&mut self) {
-        self.length = 0;
+        self.typed.clear();
         self.is_interrupted = true;
     }
 
@@ -52,19 +47,8 @@ impl InputBuffer {
             self.is_interrupted = false;
             return Some(Input::Interrupt);
         }
-        let count = self.length.min(out.len());
-        for byte in &mut out[..count] {
-            *byte = self.bytes[self.start];
-            self.start = (self.start + 1) % CAPACITY;
-        }
-        self.length -= count;
+        let count = self.typed.read(out);
         (count > 0).then_some(Input::Typed(count))
-    }
-}
-
-impl Default for InputBuffer {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -80,31 +64,16 @@ mod tests {
 
     #[test]
     fn an_empty_buffer_has_nothing_to_read() {
-        let mut input = InputBuffer::new();
-        assert_eq!(input.read(&mut [0; 4]), None);
+        assert_eq!(InputBuffer::new().read(&mut [0; 4]), None);
     }
 
     #[test]
-    fn a_short_read_leaves_the_rest() {
+    fn typed_bytes_are_read_in_order() {
         let mut input = InputBuffer::new();
         type_text(&mut input, b"abc");
-        let mut out = [0; 2];
-        assert_eq!(input.read(&mut out), Some(Input::Typed(2)));
-        assert_eq!(&out, b"ab");
-        assert_eq!(input.read(&mut out), Some(Input::Typed(1)));
-        assert_eq!(out[0], b'c');
-        assert_eq!(input.read(&mut out), None);
-    }
-
-    #[test]
-    fn bytes_keep_their_order_past_the_end_of_the_storage() {
-        let mut input = InputBuffer::new();
-        type_text(&mut input, &[b'x'; CAPACITY - 1]);
-        let _ = input.read(&mut [0; CAPACITY]);
-        type_text(&mut input, b"abc");
-        let mut out = [0; 3];
+        let mut out = [0; 4];
         assert_eq!(input.read(&mut out), Some(Input::Typed(3)));
-        assert_eq!(&out, b"abc");
+        assert_eq!(&out[..3], b"abc");
     }
 
     #[test]

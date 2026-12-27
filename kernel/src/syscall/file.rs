@@ -1,9 +1,9 @@
 //! System calls on files, directories and pipes.
 
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 
 use abi::{DirEntry, Errno, FileType, OpenFlags, SyscallResult};
+use kernel_core::fallible::{try_append_text, try_copy_text, try_share};
 use kernel_core::file_system::NodeKind;
 
 use super::read_path;
@@ -20,7 +20,7 @@ fn open_file(fd: usize) -> Result<Arc<OpenFile>, Errno> {
 /// Give the current process a descriptor for `file`, or else close it.
 fn add_open_file(file: OpenFile) -> Result<usize, Errno> {
     // This reference keeps a refused file open until the scheduler is unlocked.
-    let file = Arc::new(file);
+    let file = try_share(file)?;
     with_current_process(|process| process.files.insert(Arc::clone(&file)))
 }
 
@@ -63,7 +63,7 @@ pub fn sys_close(args: &[usize; 6]) -> SyscallResult {
 /// Stores the descriptors of the reading and the writing end. If this fails,
 /// the program has neither.
 pub fn sys_pipe(args: &[usize; 6]) -> SyscallResult {
-    let (reader, writer) = open_pipe();
+    let (reader, writer) = open_pipe()?;
     let read_fd = add_open_file(OpenFile::PipeReader(reader))?;
     let write_fd = match add_open_file(OpenFile::PipeWriter(writer)) {
         Ok(fd) => fd,
@@ -126,13 +126,13 @@ pub fn sys_readdir(args: &[usize; 6]) -> SyscallResult {
 pub fn sys_getcwd(args: &[usize; 6]) -> SyscallResult {
     let buf_len = args[1];
 
-    let directory = with_current_process(|process| Ok(process.working_directory.clone()))?;
-    let mut text = Vec::from(directory.as_str());
-    text.push(0);
+    let directory = with_current_process(|process| process.working_directory.try_clone())?;
+    let mut text = try_copy_text(directory.as_str())?;
+    try_append_text(&mut text, "\0")?;
     if buf_len < text.len() {
         return Err(Errno::InvalidArgument);
     }
-    write_bytes(args[0], &text)?;
+    write_bytes(args[0], text.as_bytes())?;
     Ok(text.len())
 }
 

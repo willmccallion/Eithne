@@ -2,6 +2,7 @@
 //! the host.
 
 #![no_std]
+#![feature(allocator_api, vec_push_within_capacity)]
 
 extern crate alloc;
 #[cfg(test)]
@@ -13,6 +14,7 @@ pub mod arguments;
 pub mod block_device;
 pub mod buddy;
 pub mod elf;
+pub mod fallible;
 pub mod fd_table;
 pub mod file_system;
 pub mod input;

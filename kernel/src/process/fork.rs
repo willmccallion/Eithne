@@ -13,9 +13,9 @@ impl Process {
         Ok(Self {
             memory: self.memory.duplicate()?,
             heap: self.heap,
-            files: self.files.clone(),
+            files: self.files.try_clone()?,
             signals: self.signals.for_child(),
-            working_directory: self.working_directory.clone(),
+            working_directory: self.working_directory.try_clone()?,
             parent: Some(id),
         })
     }

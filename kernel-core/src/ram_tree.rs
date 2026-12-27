@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use abi::{DirEntry, Errno, FileType, NAME_MAX, Stat};
 
+use crate::fallible::{try_add_zeros, try_collect, try_copy_text, try_insert, try_push};
 use crate::file_system::{NodeId, NodeKind};
 
 /// A tree of files and directories.
@@ -82,18 +83,13 @@ impl RamTree {
     /// Lists a directory, sorted by name.
     ///
     /// # Errors
-    /// [`Errno::NotFound`] and [`Errno::NotADirectory`].
+    /// [`Errno::NotFound`], [`Errno::NotADirectory`] and [`Errno::NoMemory`].
     pub fn read_directory(&self, directory: NodeId) -> Result<Vec<DirEntry>, Errno> {
         let entries = self.node(directory)?.entries()?;
-        let mut list = Vec::new();
-        list.try_reserve_exact(entries.len())
-            .map_err(|_| Errno::NoMemory)?;
-        for entry in entries {
+        try_collect(entries.iter().map(|entry| {
             let file_type = self.node(entry.node)?.file_type();
-            let entry = DirEntry::new(entry.node.0, file_type, &entry.name);
-            list.push(entry.ok_or(Errno::NameTooLong)?);
-        }
-        Ok(list)
+            DirEntry::new(entry.node.0, file_type, &entry.name).ok_or(Errno::NameTooLong)
+        }))
     }
 
     /// Fills `target` from `offset` on, as far as the file goes.
@@ -120,8 +116,7 @@ impl RamTree {
         let start = offset as usize;
         let end = start.checked_add(source.len()).ok_or(Errno::NoMemory)?;
         if let Some(growth) = end.checked_sub(bytes.len()) {
-            bytes.try_reserve(growth).map_err(|_| Errno::NoMemory)?;
-            bytes.resize(end, 0);
+            try_add_zeros(bytes, growth)?;
         }
         bytes[start..end].copy_from_slice(source);
         Ok(source.len())
@@ -156,14 +151,14 @@ impl RamTree {
         let Err(index) = find_entry(entries, name) else {
             return Err(Errno::AlreadyExists);
         };
-        entries.try_reserve(1).map_err(|_| Errno::NoMemory)?;
         let entry = Entry {
-            name: String::from(name),
+            name: try_copy_text(name)?,
             node: id,
         };
-        entries.insert(index, entry);
+        try_insert(entries, index, entry)?;
+        // There is room already, so that the entry never leads nowhere.
+        try_push(&mut self.nodes, Node::new(id, kind))?;
         self.next_id = NodeId(id.0 + 1);
-        self.nodes.push(Node::new(id, kind));
         Ok(id)
     }
 

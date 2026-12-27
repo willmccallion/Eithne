@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use abi::{Errno, SyscallResult, WaitStatus};
 use kernel_core::arguments::space_for;
+use kernel_core::fallible::try_push;
 
 use super::read_path;
 use crate::arch::trap_frame::TrapFrame;
@@ -51,7 +52,7 @@ fn copy_arguments(array: usize) -> Result<Vec<Vec<u8>>, Errno> {
         if space > ARGUMENTS_MAX {
             return Err(Errno::ArgumentsTooLong);
         }
-        arguments.push(argument);
+        try_push(&mut arguments, argument)?;
     }
 }
 

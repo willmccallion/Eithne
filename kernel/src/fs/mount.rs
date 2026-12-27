@@ -35,7 +35,7 @@ pub fn find(path: &AbsolutePath) -> Result<Location, Errno> {
 
 /// Find the directory that `path` is in, and its name there.
 fn find_parent(path: &AbsolutePath) -> Result<(Location, &str), Errno> {
-    let (directory, name) = path.split_last().ok_or(Errno::InvalidArgument)?;
+    let (directory, name) = path.split_last()?;
     Ok((find(&directory)?, name))
 }
 

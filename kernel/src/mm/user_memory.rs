@@ -11,6 +11,7 @@ use core::mem::MaybeUninit;
 use core::{ptr, slice};
 
 use abi::{DirEntry, Errno, SignalAction, SignalSet, Stat};
+use kernel_core::fallible::try_append;
 
 use super::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
 use super::layout::USER_SPACE_END;
@@ -25,6 +26,22 @@ const C_STRING_MAX: usize = 4096;
 pub struct UserSlice {
     start: VirtAddr,
     length: usize,
+}
+
+/// How far the kernel got through a range, and the error that it stopped at.
+struct Progress {
+    moved: usize,
+    outcome: Result<(), Errno>,
+}
+
+impl Progress {
+    /// How much was moved. An error only counts if that is nothing.
+    const fn moved(self) -> Result<usize, Errno> {
+        match self.outcome {
+            Err(errno) if self.moved == 0 => Err(errno),
+            _ => Ok(self.moved),
+        }
+    }
 }
 
 impl UserSlice {
@@ -51,14 +68,9 @@ impl UserSlice {
     /// An error only counts if nothing was written before it.
     pub fn write_with(
         self,
-        mut fill: impl FnMut(&mut [u8]) -> Result<usize, Errno>,
+        fill: impl FnMut(&mut [u8]) -> Result<usize, Errno>,
     ) -> Result<usize, Errno> {
-        self.for_each_piece(&mut |piece| {
-            let start = piece.locate(AddressSpace::page_to_write)?;
-            // SAFETY: the piece lies on a page that only the calling program
-            // uses, and it is waiting for this call.
-            fill(unsafe { slice::from_raw_parts_mut(start, piece.length) })
-        })
+        self.write_pieces(fill).moved()
     }
 
     /// Let `take` read the memory, a page at a time, until it takes less than
@@ -67,8 +79,21 @@ impl UserSlice {
     /// An error only counts if nothing was taken before it.
     pub fn read_with(
         self,
-        mut take: impl FnMut(&[u8]) -> Result<usize, Errno>,
+        take: impl FnMut(&[u8]) -> Result<usize, Errno>,
     ) -> Result<usize, Errno> {
+        self.read_pieces(take).moved()
+    }
+
+    fn write_pieces(self, mut fill: impl FnMut(&mut [u8]) -> Result<usize, Errno>) -> Progress {
+        self.for_each_piece(&mut |piece| {
+            let start = piece.locate(AddressSpace::page_to_write)?;
+            // SAFETY: the piece lies on a page that only the calling program
+            // uses, and it is waiting for this call.
+            fill(unsafe { slice::from_raw_parts_mut(start, piece.length) })
+        })
+    }
+
+    fn read_pieces(self, mut take: impl FnMut(&[u8]) -> Result<usize, Errno>) -> Progress {
         self.for_each_piece(&mut |piece| {
             let start = piece.locate(AddressSpace::page_to_read)?;
             // SAFETY: the calling program is waiting for this call, and any
@@ -78,26 +103,24 @@ impl UserSlice {
     }
 
     /// Takes a `dyn` closure so that the kernel has only one copy of this.
-    fn for_each_piece(
-        self,
-        transfer: &mut dyn FnMut(Self) -> Result<usize, Errno>,
-    ) -> Result<usize, Errno> {
+    fn for_each_piece(self, transfer: &mut dyn FnMut(Self) -> Result<usize, Errno>) -> Progress {
         let mut rest = self;
-        let mut total = 0;
+        let mut progress = Progress {
+            moved: 0,
+            outcome: Ok(()),
+        };
         while rest.length > 0 {
             let (piece, later) = rest.split_first_piece();
-            let moved = match transfer(piece) {
-                Ok(moved) => moved,
-                Err(_) if total > 0 => break,
-                Err(errno) => return Err(errno),
-            };
-            total += moved;
-            if moved < piece.length {
+            match transfer(piece) {
+                Ok(moved) => progress.moved += moved,
+                Err(errno) => progress.outcome = Err(errno),
+            }
+            if progress.moved < self.length - later.length {
                 break;
             }
             rest = later;
         }
-        Ok(total)
+        progress
     }
 
     /// The part on the first page and the part after it.
@@ -127,52 +150,42 @@ impl UserSlice {
 /// Copy all of `source` to the program's memory at `start`.
 pub fn write_bytes(start: usize, source: &[u8]) -> Result<(), Errno> {
     let mut rest = source;
-    let written = UserSlice::new(start, source.len())?.write_with(|piece| {
+    let progress = UserSlice::new(start, source.len())?.write_pieces(|piece| {
         let (now, later) = rest.split_at(piece.len());
         piece.copy_from_slice(now);
         rest = later;
         Ok(piece.len())
-    })?;
-    require_all(written, source.len())
+    });
+    progress.outcome
 }
 
 /// Fill all of `target` from the program's memory at `start`.
 fn read_bytes(start: usize, target: &mut [u8]) -> Result<(), Errno> {
     let mut filled = 0;
-    let _ = UserSlice::new(start, target.len())?.read_with(|piece| {
+    let progress = UserSlice::new(start, target.len())?.read_pieces(|piece| {
         target[filled..filled + piece.len()].copy_from_slice(piece);
         filled += piece.len();
         Ok(piece.len())
-    })?;
-    require_all(filled, target.len())
-}
-
-/// Turn a copy that stopped at an unmapped page into an error.
-const fn require_all(copied: usize, length: usize) -> Result<(), Errno> {
-    if copied == length {
-        Ok(())
-    } else {
-        Err(Errno::BadAddress)
-    }
+    });
+    progress.outcome
 }
 
 /// Read the text at `start`, up to the zero that ends it.
 pub fn read_c_string(start: usize) -> Result<Vec<u8>, Errno> {
     let mut text = Vec::new();
     let mut is_complete = false;
-    let _ = UserSlice::new(start, C_STRING_MAX)?.read_with(|piece| {
+    let progress = UserSlice::new(start, C_STRING_MAX)?.read_pieces(|piece| {
         let end = piece.iter().position(|&byte| byte == 0);
         is_complete = end.is_some();
         let text_piece = &piece[..end.unwrap_or(piece.len())];
-        text.extend_from_slice(text_piece);
+        try_append(&mut text, text_piece)?;
         Ok(text_piece.len())
-    })?;
+    });
+    progress.outcome?;
     if is_complete {
         Ok(text)
-    } else if text.len() == C_STRING_MAX {
-        Err(Errno::NameTooLong)
     } else {
-        Err(Errno::BadAddress)
+        Err(Errno::NameTooLong)
     }
 }
 

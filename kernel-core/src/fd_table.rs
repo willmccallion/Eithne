@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 
 use abi::Errno;
 
+use crate::fallible::{try_collect, try_push};
+
 /// How many files a program can have open at once.
 const FILES_MAX: usize = 256;
 
@@ -27,31 +29,34 @@ impl<F> FdTable<F> {
     /// Gives a file the lowest free number.
     ///
     /// # Errors
-    /// [`Errno::NoMemory`] if there are too many open files.
+    /// [`Errno::NoMemory`], also if there are too many open files.
     pub fn insert(&mut self, file: Arc<F>) -> Result<usize, Errno> {
         let free = self.files.iter().position(Option::is_none);
         let fd = free.unwrap_or(self.files.len());
-        *self.slot(fd).ok_or(Errno::NoMemory)? = Some(file);
+        if fd >= FILES_MAX {
+            return Err(Errno::NoMemory);
+        }
+        *self.slot(fd)? = Some(file);
         Ok(fd)
     }
 
     /// Gives a file the number `fd`. Returns the file that had it before.
     ///
     /// # Errors
-    /// [`Errno::InvalidArgument`] if the number is too large.
+    /// [`Errno::InvalidArgument`] if the number is too large, and
+    /// [`Errno::NoMemory`].
     pub fn replace(&mut self, fd: usize, file: Arc<F>) -> Result<Option<Arc<F>>, Errno> {
-        let slot = self.slot(fd).ok_or(Errno::InvalidArgument)?;
-        Ok(slot.replace(file))
+        if fd >= FILES_MAX {
+            return Err(Errno::InvalidArgument);
+        }
+        Ok(self.slot(fd)?.replace(file))
     }
 
-    fn slot(&mut self, fd: usize) -> Option<&mut Option<Arc<F>>> {
-        if fd >= FILES_MAX {
-            return None;
+    fn slot(&mut self, fd: usize) -> Result<&mut Option<Arc<F>>, Errno> {
+        while fd >= self.files.len() {
+            try_push(&mut self.files, None)?;
         }
-        if fd >= self.files.len() {
-            self.files.resize_with(fd + 1, || None);
-        }
-        self.files.get_mut(fd)
+        Ok(&mut self.files[fd])
     }
 
     /// The file with the number `fd`.
@@ -71,19 +76,20 @@ impl<F> FdTable<F> {
         let slot = self.files.get_mut(fd).ok_or(Errno::InvalidArgument)?;
         slot.take().ok_or(Errno::InvalidArgument)
     }
+
+    /// A copy, which shares the files.
+    ///
+    /// # Errors
+    /// [`Errno::NoMemory`].
+    pub fn try_clone(&self) -> Result<Self, Errno> {
+        let files = try_collect(self.files.iter().cloned().map(Ok))?;
+        Ok(Self { files })
+    }
 }
 
 impl<F> Default for FdTable<F> {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl<F> Clone for FdTable<F> {
-    fn clone(&self) -> Self {
-        Self {
-            files: self.files.clone(),
-        }
     }
 }
 
@@ -160,7 +166,7 @@ mod tests {
     #[test]
     fn a_copy_shares_the_files() {
         let table = table_of(&["zero"]);
-        let copy = table.clone();
+        let copy = table.try_clone().unwrap();
         assert!(Arc::ptr_eq(&table.get(0).unwrap(), &copy.get(0).unwrap()));
     }
 }

@@ -34,6 +34,15 @@ macro_rules! numbered_enum {
                     _ => None,
                 }
             }
+
+            /// The name of the variant. Unlike `Debug`, this adds no formatting
+            /// code to a program.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => stringify!($variant),)+
+                }
+            }
         }
     };
 }

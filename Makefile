@@ -1,143 +1,96 @@
 # eithne kernel - top-level Makefile
 #
 # Targets:
-#   make          - build kernel + user programs + ESP image
-#   make kernel   - build only the kernel EFI binary
-#   make user     - build only user-mode programs
-#   make esp      - assemble the ESP directory tree
-#   make run      - build everything and launch QEMU
-#   make run-gui  - build everything and launch QEMU with framebuffer window
-#   make clippy   - run clippy on all crates
-#   make clean    - remove all build artifacts
-#   make rebuild  - clean + full rebuild
-#   make check    - cargo build + clippy
+#   make           - build the kernel, the user programs and the boot image
+#   make run       - boot in QEMU with the console in this terminal
+#   make run-gui   - boot in QEMU with a framebuffer window
+#   make check     - check formatting, lint every crate and run the host tests
+#   make test      - run the host tests
+#   make boot-test - boot in QEMU, run the self-test and type into the shell
+#   make clean     - remove all build output
 
-ARCH          ?= x86_64
+CARGO        := cargo
+CARGO_FLAGS  := --release
+KERNEL_BUILD := --target x86_64-unknown-uefi $(CARGO_FLAGS) -p eithne
 
-# Rust / Cargo
-CARGO         := cargo
-CARGO_FLAGS   := --release
+USER_BINS    := cat ls mkdir rm stat write
+USER_BUILD   := --target x86_64-unknown-none $(CARGO_FLAGS) \
+                $(addprefix -p ,shell selftest $(USER_BINS))
 
-# QEMU exit: Ctrl-B X
-QEMU_ECHR     := 0x02
+BUILD_DIR    := target
+KERNEL_EFI   := $(BUILD_DIR)/x86_64-unknown-uefi/release/eithne.efi
+USER_BIN_DIR := $(BUILD_DIR)/x86_64-unknown-none/release
 
-ifeq ($(ARCH),x86_64)
-  UEFI_TARGET := x86_64-unknown-uefi
-  USER_TARGET := x86_64-unknown-none
-  OVMF        ?= $(or $(OVMF_X64),/usr/share/edk2/x64/OVMF.4m.fd)
-  QEMU        := qemu-system-x86_64
-  BOOT_FILE   := BOOTX64.EFI
-  QEMU_EXTRA  :=
-else
-  $(error Unsupported ARCH=$(ARCH). Only x86_64 is implemented)
-endif
+# Boot images: the same system with a different first program.
+ESP_DIR          := $(BUILD_DIR)/esp
+SELFTEST_ESP_DIR := $(BUILD_DIR)/esp-selftest
 
-BUILD_DIR     := target
+DISK_IMG     := $(BUILD_DIR)/disk.img
+DISK_SIZE    := 64M
 
-# Virtio block disk image
-DISK_IMG      := $(BUILD_DIR)/disk.img
-DISK_SIZE_MB  := 64
-ESP_DIR       := $(BUILD_DIR)/esp
-EFI_BINARY    := $(BUILD_DIR)/$(UEFI_TARGET)/release/eithne.efi
+# The dev shell sets OVMF_X64.
+OVMF         ?= $(or $(OVMF_X64),/usr/share/edk2/x64/OVMF.4m.fd)
+# Ctrl-B, so that Ctrl-A reaches the guest.
+QEMU_ESCAPE  := 0x02
+QEMU         := qemu-system-x86_64 \
+                -bios $(OVMF) \
+                -drive format=raw,file=fat:rw:$(ESP_DIR) \
+                -drive file=$(DISK_IMG),format=raw,if=none,id=disk0 \
+                -device virtio-blk-pci,drive=disk0 \
+                -net none \
+                -echr $(QEMU_ESCAPE)
 
-# User programs
-USER_BIN_DIR   := $(BUILD_DIR)/$(USER_TARGET)/release
-USER_INIT_ELF  := $(USER_BIN_DIR)/shell
-USER_BINS      := cat ls mkdir rm stat write
-
-# ESP layout
-ESP_BOOT_DIR  := $(ESP_DIR)/EFI/BOOT
-ESP_APP_DIR   := $(ESP_DIR)/EFI/eithne
-ESP_BIN_DIR   := $(ESP_DIR)/EFI/eithne/bin
-
-.PHONY: all kernel user esp disk run run-gui clippy check clean rebuild
+.PHONY: all kernel user esp run run-gui check fmt-check clippy test \
+        boot-test clean
 
 all: esp
 
-kernel: $(EFI_BINARY)
+kernel:
+	$(CARGO) build $(KERNEL_BUILD)
 
-user: $(USER_INIT_ELF) $(foreach b,$(USER_BINS),$(USER_BIN_DIR)/$(b))
+user:
+	$(CARGO) build $(USER_BUILD)
 
-esp: $(ESP_BOOT_DIR)/$(BOOT_FILE) $(ESP_APP_DIR)/init $(foreach b,$(USER_BINS),$(ESP_BIN_DIR)/$(b))
+# $(call assemble_esp,directory,first program)
+define assemble_esp
+	mkdir -p $(1)/EFI/BOOT $(1)/EFI/eithne/bin
+	cp $(KERNEL_EFI) $(1)/EFI/BOOT/BOOTX64.EFI
+	cp $(USER_BIN_DIR)/$(2) $(1)/EFI/eithne/init
+	cp $(addprefix $(USER_BIN_DIR)/,$(USER_BINS)) $(1)/EFI/eithne/bin/
+endef
 
-disk: $(DISK_IMG)
+esp: kernel user
+	$(call assemble_esp,$(ESP_DIR),shell)
+	$(call assemble_esp,$(SELFTEST_ESP_DIR),selftest)
+
+$(DISK_IMG):
+	mkdir -p $(BUILD_DIR)
+	truncate -s $(DISK_SIZE) $@
 
 run: esp $(DISK_IMG)
-	@echo "==> Launching QEMU ($(ARCH)) - serial only..."
-	@echo "    Press Ctrl-B X to exit QEMU"
-	@echo ""
-	$(QEMU) \
-		-bios $(OVMF) \
-		-drive format=raw,file=fat:rw:$(ESP_DIR) \
-		-drive file=$(DISK_IMG),format=raw,if=none,id=disk0 \
-		-device virtio-blk-pci,drive=disk0 \
-		-net none \
-		-nographic \
-		-echr $(QEMU_ECHR) \
-		$(QEMU_EXTRA)
+	@echo "==> Press Ctrl-B X to exit QEMU"
+	$(QEMU) -nographic
 
 run-gui: esp $(DISK_IMG)
-	@echo "==> Launching QEMU ($(ARCH)) - GUI + serial..."
-	@echo "    QEMU window: framebuffer output"
-	@echo "    Terminal:     serial I/O"
-	@echo "    Press Ctrl-B X to exit QEMU"
-	@echo ""
-	$(QEMU) \
-		-bios $(OVMF) \
-		-drive format=raw,file=fat:rw:$(ESP_DIR) \
-		-drive file=$(DISK_IMG),format=raw,if=none,id=disk0 \
-		-device virtio-blk-pci,drive=disk0 \
-		-net none \
-		-serial stdio \
-		-vga std \
-		-echr $(QEMU_ECHR) \
-		$(QEMU_EXTRA)
+	@echo "==> Press Ctrl-B X to exit QEMU"
+	$(QEMU) -serial stdio -vga std
+
+check: fmt-check clippy test
+
+fmt-check:
+	$(CARGO) fmt --all --check
 
 clippy:
-	$(CARGO) clippy --target $(UEFI_TARGET) $(CARGO_FLAGS) -p eithne -- -D warnings
-	$(CARGO) clippy --target $(USER_TARGET) $(CARGO_FLAGS) -p shell $(foreach b,$(USER_BINS),-p $(b)) -- -D warnings
+	$(CARGO) clippy $(KERNEL_BUILD) -- -D warnings
+	$(CARGO) clippy $(USER_BUILD) -- -D warnings
+	$(CARGO) clippy --all-targets -- -D warnings
+	$(CARGO) clippy -p boot-tests --all-targets -- -D warnings
 
-check: kernel clippy
+test:
+	$(CARGO) test
+
+boot-test: esp $(DISK_IMG)
+	OVMF_X64=$(OVMF) $(CARGO) test -p boot-tests
 
 clean:
 	$(CARGO) clean
-	rm -rf $(ESP_DIR)
-
-rebuild: clean all
-
-# Kernel EFI binary
-$(EFI_BINARY): FORCE
-	@echo "==> Building kernel for $(UEFI_TARGET)..."
-	$(CARGO) build --target $(UEFI_TARGET) $(CARGO_FLAGS) -p eithne
-
-# User programs (all built with one cargo invocation)
-$(USER_INIT_ELF) $(foreach b,$(USER_BINS),$(USER_BIN_DIR)/$(b)): FORCE
-	@echo "==> Building user programs..."
-	$(CARGO) build --target $(USER_TARGET) $(CARGO_FLAGS) -p shell $(foreach b,$(USER_BINS),-p $(b))
-
-# ESP: kernel
-$(ESP_BOOT_DIR)/$(BOOT_FILE): FORCE $(EFI_BINARY) | $(ESP_BOOT_DIR)
-	cp $(EFI_BINARY) $@
-
-# ESP: init (shell)
-$(ESP_APP_DIR)/init: FORCE $(USER_INIT_ELF) | $(ESP_APP_DIR)
-	cp $(USER_INIT_ELF) $@
-
-# ESP: /bin/ programs
-$(ESP_BIN_DIR)/%: FORCE $(USER_BIN_DIR)/% | $(ESP_BIN_DIR)
-	cp $(USER_BIN_DIR)/$* $@
-
-# Directory creation
-$(ESP_BOOT_DIR) $(ESP_APP_DIR) $(ESP_BIN_DIR):
-	mkdir -p $@
-
-# Disk image for virtio-blk (created once, reused across runs).
-$(DISK_IMG): | $(BUILD_DIR)
-	@echo "==> Creating $(DISK_SIZE_MB) MiB disk image..."
-	dd if=/dev/zero of=$@ bs=1M count=$(DISK_SIZE_MB) status=none
-
-$(BUILD_DIR):
-	mkdir -p $@
-
-# Force cargo to always re-evaluate (it has its own dep tracking)
-FORCE:

@@ -2,9 +2,11 @@
 resolver = "2"
 members = [
     "abi",
+    "boot-tests",
     "kernel",
     "kernel-core",
     "user/libsys",
+    "user/selftest",
     "user/shell",
     "user/bin/cat",
     "user/bin/ls",
@@ -19,8 +21,10 @@ default-members = ["abi", "kernel-core"]
 
 [workspace.metadata.p]
 exclude = [
+    "boot-tests",
     "eithne",
     "libsys",
+    "selftest",
     "shell",
     "cat",
     "ls",

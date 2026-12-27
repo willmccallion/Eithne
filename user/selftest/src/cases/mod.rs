@@ -1,0 +1,23 @@
+//! The test cases, grouped by the part of the kernel they exercise.
+
+mod files;
+mod pipes;
+mod processes;
+
+use crate::check::Failure;
+
+/// One test, run in its own process.
+pub struct Case {
+    pub name: &'static str,
+    pub run: fn() -> Result<(), Failure>,
+}
+
+/// Lists functions as test cases named after themselves.
+macro_rules! cases {
+    ($($function:ident),+ $(,)?) => {
+        &[$(crate::cases::Case { name: stringify!($function), run: $function }),+]
+    };
+}
+use cases;
+
+pub const SUITES: &[&[Case]] = &[files::CASES, pipes::CASES, processes::CASES];

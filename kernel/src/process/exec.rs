@@ -3,7 +3,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use abi::{Errno, OpenFlags};
+use abi::{Errno, FileType, OpenFlags};
 use kernel_core::arguments::ArgumentBlock;
 use kernel_core::path::AbsolutePath;
 
@@ -11,7 +11,7 @@ use super::loader::{self, LoadedProgram};
 use super::with_current_process;
 use crate::arch::paging::load_page_tables;
 use crate::arch::trap_frame::TrapFrame;
-use crate::fs::vfs;
+use crate::fs::NodeFile;
 
 /// Give the current process the program at `path`. Returns the registers that
 /// it starts with. If this fails, the old program can go on.
@@ -44,9 +44,12 @@ fn switch_program(program: LoadedProgram) -> Result<(), Errno> {
 
 /// The contents of the file at `path`.
 fn read_file(path: &AbsolutePath) -> Result<Vec<u8>, Errno> {
-    let size = vfs::stat(path.as_str())?.size as usize;
-    let mut contents = vec![0; size];
-    let file = vfs::open(path.as_str(), OpenFlags::READ_ONLY)?;
+    let file = NodeFile::open(path, OpenFlags::READ_ONLY)?;
+    let stat = file.stat()?;
+    if stat.file_type != FileType::Regular {
+        return Err(Errno::NotExecutable);
+    }
+    let mut contents = vec![0; stat.size as usize];
     let length = file.read(&mut contents)?;
     contents.truncate(length);
     Ok(contents)

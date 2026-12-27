@@ -8,14 +8,14 @@ pub mod signal;
 
 use alloc::sync::Arc;
 
-use abi::Errno;
+use abi::{Errno, OpenFlags};
 use kernel_core::fd_table::FdTable;
 use kernel_core::path::AbsolutePath;
 use kernel_core::signal::SignalState;
 
 use crate::arch::paging::AddressSpace;
 use crate::arch::trap_frame::TrapFrame;
-use crate::fs::OpenFile;
+use crate::fs::{NodeFile, OpenFile};
 use crate::mm::heap_range::HeapRange;
 use crate::println;
 use crate::sched::stack::TaskStack;
@@ -60,7 +60,9 @@ pub fn start_first(file: &[u8]) -> Result<TaskId, Errno> {
 /// The console as standard input, output and error.
 fn standard_streams() -> Result<FdTable<OpenFile>, Errno> {
     const STREAM_COUNT: usize = 3;
-    let console = Arc::new(OpenFile::Console);
+    let path = AbsolutePath::root().join("/dev/console");
+    let console = NodeFile::open(&path, OpenFlags::READ_WRITE)?;
+    let console = Arc::new(OpenFile::Node(console));
     let mut files = FdTable::new();
     for _ in 0..STREAM_COUNT {
         let _ = files.insert(Arc::clone(&console))?;

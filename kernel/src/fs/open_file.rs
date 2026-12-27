@@ -2,17 +2,15 @@
 
 use abi::Errno;
 
+use super::node_file::NodeFile;
 use super::pipe::{PipeReader, PipeWriter};
-use super::vfs::StoredFile;
-use crate::console;
 
 /// An open file, shared by every descriptor that was copied from the same one.
 ///
 /// Dropping it closes it. The scheduler must not be locked then, because that
 /// can wake tasks.
 pub enum OpenFile {
-    Console,
-    Stored(StoredFile),
+    Node(NodeFile),
     PipeReader(PipeReader),
     PipeWriter(PipeWriter),
 }
@@ -20,13 +18,16 @@ pub enum OpenFile {
 impl OpenFile {
     /// Whether a read waits if there is nothing to read yet.
     pub const fn waits_for_input(&self) -> bool {
-        matches!(self, Self::Console | Self::PipeReader(_))
+        match self {
+            Self::Node(file) => file.waits_for_input(),
+            Self::PipeReader(_) => true,
+            Self::PipeWriter(_) => false,
+        }
     }
 
     pub fn read(&self, target: &mut [u8]) -> Result<usize, Errno> {
         match self {
-            Self::Console => console::read(target),
-            Self::Stored(file) => file.read(target),
+            Self::Node(file) => file.read(target),
             Self::PipeReader(reader) => reader.read(target),
             Self::PipeWriter(_) => Err(Errno::PermissionDenied),
         }
@@ -34,11 +35,7 @@ impl OpenFile {
 
     pub fn write(&self, source: &[u8]) -> Result<usize, Errno> {
         match self {
-            Self::Console => {
-                console::write(source);
-                Ok(source.len())
-            }
-            Self::Stored(file) => file.write(source),
+            Self::Node(file) => file.write(source),
             Self::PipeReader(_) => Err(Errno::PermissionDenied),
             Self::PipeWriter(writer) => writer.write(source),
         }

@@ -1,3 +1,5 @@
+cargo-features = ["trim-paths"]
+
 [workspace]
 resolver = "2"
 members = [
@@ -82,3 +84,5 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 overflow-checks = true
+# Panic messages name source files, but not where they are on this machine
+trim-paths = "object"

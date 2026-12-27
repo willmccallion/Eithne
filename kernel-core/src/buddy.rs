@@ -7,7 +7,7 @@
 use core::ptr::NonNull;
 use core::{ptr, slice};
 
-use crate::addr::{MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr};
+use crate::addr::{MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr, split_off};
 
 /// Number of block sizes: 4 KiB up to 4 MiB.
 const ORDER_COUNT: usize = 11;
@@ -191,12 +191,8 @@ impl BuddyAllocator {
         regions: impl Iterator<Item = MemoryRegion> + Clone,
     ) -> Option<Self> {
         let layout = BitmapLayout::new(covered);
-        let bitmap_start = regions
-            .clone()
-            .find(|region| region.page_count >= layout.page_count())?
-            .start;
-
-        let bitmap = memory_start.offset(bitmap_start.as_u64()).as_mut_ptr();
+        let (bookkeeping, regions) = split_off(regions, layout.page_count())?;
+        let bitmap = memory_start.offset(bookkeeping.start.as_u64()).as_mut_ptr();
         // SAFETY: the region is unused memory with room for the bitmap.
         unsafe { ptr::write_bytes(bitmap, 0, layout.size_bytes) };
         // SAFETY: the bytes were just written, and no block will cover them.
@@ -210,10 +206,9 @@ impl BuddyAllocator {
             free_page_count: 0,
         };
         for region in regions {
-            let has_bitmap = region.start == bitmap_start;
-            let used_pages = if has_bitmap { layout.page_count() } else { 0 };
-            // SAFETY: the caller hands over the region, past the bitmap.
-            unsafe { allocator.add(region.without_first(used_pages)) };
+            // SAFETY: the caller hands over the region, which is now without
+            // the bitmap.
+            unsafe { allocator.add(region) };
         }
         Some(allocator)
     }

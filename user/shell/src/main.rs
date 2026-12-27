@@ -1,47 +1,62 @@
-//! eithne user-space shell.
+//! eithne's shell.
 
 #![no_std]
 #![no_main]
 
-mod builtins;
-mod dispatch;
-mod exec;
-mod line;
-mod pipeline;
-mod redirect;
+extern crate alloc;
 
-use dispatch::{dispatch_command, print_prompt};
-use libsys::io::{CLR_CYAN, CLR_RESET, LINE_MAX, print};
-use libsys::syscall::{call_handler, sys_sigaction};
-use libsys::{Signal, SignalAction};
+mod builtins;
+mod line;
+mod run;
+mod syntax;
+
+use libsys::io::{CLR_CYAN, CLR_RED, CLR_RESET, print, println};
+use libsys::process::{EXIT_FAILURE, EXIT_SUCCESS};
+use libsys::program::Arguments;
+use libsys::signal::{call_handler, sys_sigaction};
+use libsys::{Errno, Signal, entry_point};
+
 use line::read_line;
+use run::run;
+use syntax::parse;
 
 /// Handles Ctrl+C. It interrupts the read that `read_line` waits in, which is
 /// all that has to happen. Programs start with the default action again.
 const extern "C" fn give_up_line(_signal: i32) {}
 
-#[unsafe(no_mangle)]
-extern "C" fn main(_argc: usize, _argv: *const *const u8) -> ! {
-    let _ = sys_sigaction(Signal::Interrupt, &call_handler(give_up_line));
-    let _ = sys_sigaction(Signal::BrokenPipe, &SignalAction::IGNORE);
+entry_point!(serve_user);
 
+fn serve_user(_arguments: Arguments) -> u8 {
+    match run_lines() {
+        Ok(()) => EXIT_SUCCESS,
+        Err(errno) => {
+            print_error(errno.name());
+            EXIT_FAILURE
+        }
+    }
+}
+
+/// Run each line until there are no more.
+fn run_lines() -> Result<(), Errno> {
+    sys_sigaction(Signal::Interrupt, &call_handler(give_up_line))?;
     print(CLR_CYAN);
     print("eithne");
     print(CLR_RESET);
     print(" shell v0.2\n\n");
 
-    let mut cwd = [0u8; 256];
-    cwd[0] = b'/';
-    let mut cwd_len: usize = 1;
-
-    let mut line = [0u8; LINE_MAX];
-    loop {
-        print_prompt(&cwd[..cwd_len]);
-        let len = read_line(&mut line, &cwd[..cwd_len]);
-        if len == 0 {
-            continue;
+    while let Some(line) = read_line()? {
+        match parse(&line) {
+            Ok(commands) => run(&commands),
+            Err(error) => print_error(error.message()),
         }
-        let input = &line[..len];
-        dispatch_command(input, &mut cwd, &mut cwd_len);
     }
+    Ok(())
+}
+
+fn print_error(message: &str) {
+    print(CLR_RED);
+    print("error");
+    print(CLR_RESET);
+    print(": ");
+    println(message);
 }

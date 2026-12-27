@@ -1,129 +1,196 @@
-//! Shell builtin commands.
-//!
-//! Only commands that must run in the shell process (cd, exit) or are
-//! trivial enough to not warrant a separate binary live here. Everything
-//! else is a standalone program in `/bin/`.
+//! Commands that the shell carries out itself.
 
-use libsys::Signal;
-use libsys::io::{CLR_BOLD, CLR_RED, CLR_RESET, print, print_bytes, print_error, println};
-use libsys::path::{bytes_to_str, parse_usize, resolve_path, split_first};
-use libsys::syscall::{sys_chdir, sys_exit, sys_kill};
+use alloc::ffi::CString;
+use alloc::vec::Vec;
+use core::ffi::CStr;
+use core::str::FromStr;
 
-/// Print the list of available commands.
-pub fn cmd_help() {
-    print("builtins:\n");
-    print("  ");
-    print(CLR_BOLD);
-    print("help");
-    print(CLR_RESET);
-    print("              show this message\n");
-    print("  ");
-    print(CLR_BOLD);
-    print("echo");
-    print(CLR_RESET);
-    print(" [text]       print text\n");
-    print("  ");
-    print(CLR_BOLD);
-    print("cd");
-    print(CLR_RESET);
-    print(" [path]         change directory\n");
-    print("  ");
-    print(CLR_BOLD);
-    print("pwd");
-    print(CLR_RESET);
-    print("               print working directory\n");
-    print("  ");
-    print(CLR_BOLD);
-    print("clear");
-    print(CLR_RESET);
-    print("             clear screen\n");
-    print("  ");
-    print(CLR_BOLD);
-    print("exit");
-    print(CLR_RESET);
-    print(" [code]       exit shell\n");
-    print("  ");
-    print(CLR_BOLD);
-    print("kill");
-    print(CLR_RESET);
-    print(" <pid> [sig]  send signal to process\n");
-    print("\nexternal (in /bin/):\n");
-    print("  cat, ls, mkdir, rm, stat, write\n");
+use libsys::file::{STDOUT, read_directory, sys_chdir, working_directory, write_all};
+use libsys::io::{CLR_BOLD, CLR_RESET, print, print_bytes, println, report};
+use libsys::process::{EXIT_FAILURE, EXIT_SUCCESS, Pid, sys_exit};
+use libsys::signal::sys_kill;
+use libsys::{Errno, Signal};
+
+use crate::run::PROGRAM_DIRECTORY;
+
+/// How wide the names and arguments are in the list of commands.
+const USAGE_WIDTH: usize = 18;
+
+const CLEAR_SCREEN: &[u8] = b"\x1b[2J\x1b[H";
+
+pub struct Builtin {
+    pub name: &'static str,
+    arguments: &'static str,
+    description: &'static str,
+    action: fn(&[CString]) -> Result<(), Failure<'_>>,
 }
 
-/// Echo text to stdout.
-pub fn cmd_echo(args: &[u8]) {
-    print_bytes(args);
-    print("\n");
+/// Why a builtin did not do what it was asked to.
+enum Failure<'a> {
+    WrongArguments,
+    Refused { subject: &'a CStr, errno: Errno },
 }
 
-/// Change working directory.
-pub fn cmd_cd(args: &[u8], cwd: &mut [u8; 256], cwd_len: &mut usize) {
-    if args.is_empty() {
-        cwd[0] = b'/';
-        *cwd_len = 1;
-        let _ = sys_chdir("/");
-        return;
+impl Builtin {
+    /// Do the work, tell the user if it fails, and return the exit code.
+    pub fn run(&self, arguments: &[CString]) -> u8 {
+        match (self.action)(arguments) {
+            Ok(()) => return EXIT_SUCCESS,
+            Err(Failure::Refused { subject, errno }) => report(self.name, subject, errno),
+            Err(Failure::WrongArguments) => {
+                print("usage: ");
+                print(self.name);
+                print(" ");
+                println(self.arguments);
+            }
+        }
+        EXIT_FAILURE
     }
-
-    let (resolved, rlen) = resolve_path(&cwd[..*cwd_len], args);
-    let path = bytes_to_str(&resolved[..rlen]);
-
-    let ret = sys_chdir(path);
-    if ret < 0 {
-        print_error("cd", ret);
-        return;
-    }
-
-    cwd[..rlen].copy_from_slice(&resolved[..rlen]);
-    *cwd_len = rlen;
 }
 
-/// Print working directory.
-pub fn cmd_pwd(cwd: &[u8]) {
-    print_bytes(cwd);
-    print("\n");
+pub const BUILTINS: &[Builtin] = &[
+    Builtin {
+        name: "help",
+        arguments: "",
+        description: "show this message",
+        action: print_help,
+    },
+    Builtin {
+        name: "echo",
+        arguments: "[text]",
+        description: "print text",
+        action: print_arguments,
+    },
+    Builtin {
+        name: "cd",
+        arguments: "[path]",
+        description: "change directory",
+        action: change_directory,
+    },
+    Builtin {
+        name: "pwd",
+        arguments: "",
+        description: "print working directory",
+        action: print_directory,
+    },
+    Builtin {
+        name: "clear",
+        arguments: "",
+        description: "clear screen",
+        action: clear_screen,
+    },
+    Builtin {
+        name: "exit",
+        arguments: "[code]",
+        description: "exit shell",
+        action: exit,
+    },
+    Builtin {
+        name: "kill",
+        arguments: "<pid> [sig]",
+        description: "send signal to process",
+        action: send_signal,
+    },
+];
+
+pub fn find_builtin(name: &CStr) -> Option<&'static Builtin> {
+    BUILTINS
+        .iter()
+        .find(|builtin| builtin.name.as_bytes() == name.to_bytes())
 }
 
-/// Clear screen.
-pub fn cmd_clear() {
-    print("\x1b[2J\x1b[H");
-}
-
-/// Exit shell.
-pub fn cmd_exit(args: &[u8]) {
-    let code = if args.is_empty() {
-        0
-    } else {
-        parse_usize(args)
-    };
-    sys_exit(code);
-}
-
-/// Send signal to a process.
-pub fn cmd_kill(args: &[u8]) {
-    if args.is_empty() {
-        println("usage: kill <pid> [signal]");
-        return;
-    }
-
-    let (pid_str, rest) = split_first(args);
-    let pid = parse_usize(pid_str);
-
-    let signal = if rest.is_empty() {
-        Some(Signal::Terminate)
-    } else {
-        let (number, _) = split_first(rest);
-        u8::try_from(parse_usize(number))
-            .ok()
-            .and_then(Signal::from_number)
-    };
-
-    let is_sent = signal.is_some_and(|signal| sys_kill(pid, signal) >= 0);
-    if !is_sent {
-        print(CLR_RED);
-        print("error");
+fn print_help(_arguments: &[CString]) -> Result<(), Failure<'_>> {
+    println("builtins:");
+    for builtin in BUILTINS {
+        print("  ");
+        print(CLR_BOLD);
+        print(builtin.name);
         print(CLR_RESET);
-        print(": kill failed\n");
+        print(" ");
+        print(builtin.arguments);
+        let used = builtin.name.len() + 1 + builtin.arguments.len();
+        for _ in used..USAGE_WIDTH {
+            print(" ");
+        }
+        println(builtin.description);
     }
+    let programs = read_directory(PROGRAM_DIRECTORY).map_err(|errno| Failure::Refused {
+        subject: PROGRAM_DIRECTORY,
+        errno,
+    })?;
+    println("\nprograms:");
+    for program in programs {
+        print("  ");
+        print_bytes(program.name());
+    }
+    print("\n");
+    Ok(())
+}
+
+fn print_arguments(arguments: &[CString]) -> Result<(), Failure<'_>> {
+    let words: Vec<&[u8]> = arguments.iter().map(|word| word.to_bytes()).collect();
+    write_output(&words.join(&b' '))?;
+    write_output(b"\n")
+}
+
+fn change_directory(arguments: &[CString]) -> Result<(), Failure<'_>> {
+    let path = match arguments {
+        [] => c"/",
+        [path] => path,
+        _ => return Err(Failure::WrongArguments),
+    };
+    sys_chdir(path).map_err(|errno| Failure::Refused {
+        subject: path,
+        errno,
+    })
+}
+
+fn print_directory(_arguments: &[CString]) -> Result<(), Failure<'_>> {
+    let path = working_directory().map_err(|errno| Failure::Refused {
+        subject: c".",
+        errno,
+    })?;
+    write_output(path.to_bytes())?;
+    write_output(b"\n")
+}
+
+fn clear_screen(_arguments: &[CString]) -> Result<(), Failure<'_>> {
+    write_output(CLEAR_SCREEN)
+}
+
+fn write_output(text: &[u8]) -> Result<(), Failure<'static>> {
+    write_all(STDOUT, text).map_err(|errno| Failure::Refused {
+        subject: c"standard output",
+        errno,
+    })
+}
+
+fn exit(arguments: &[CString]) -> Result<(), Failure<'_>> {
+    match arguments {
+        [] => sys_exit(EXIT_SUCCESS),
+        [code] => sys_exit(parse_number(code)?),
+        _ => Err(Failure::WrongArguments),
+    }
+}
+
+fn send_signal(arguments: &[CString]) -> Result<(), Failure<'_>> {
+    let (target, signal) = match arguments {
+        [target] => (target, Signal::Terminate),
+        [target, signal] => {
+            let signal = Signal::from_number(parse_number(signal)?);
+            (target, signal.ok_or(Failure::WrongArguments)?)
+        }
+        _ => return Err(Failure::WrongArguments),
+    };
+    sys_kill(Pid(parse_number(target)?), signal).map_err(|errno| Failure::Refused {
+        subject: target,
+        errno,
+    })
+}
+
+fn parse_number<T: FromStr>(text: &CStr) -> Result<T, Failure<'_>> {
+    text.to_str()
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .ok_or(Failure::WrongArguments)
 }

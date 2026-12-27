@@ -1,128 +1,147 @@
-//! Line editing and tab completion.
+//! Reading and editing a line.
 
-use crate::dispatch::print_prompt;
-use libsys::io::{COMMANDS, LINE_MAX, STDIN, print, print_bytes};
-use libsys::syscall::{NEG_EINTR, sys_read};
+use alloc::string::String;
+use alloc::vec::Vec;
 
-/// Backspace (BS).
-const BS: u8 = 0x08;
-/// Delete (DEL).
-const DEL: u8 = 0x7F;
-/// Escape (starts ANSI escape sequences).
-const ESC: u8 = 0x1B;
-/// First printable ASCII character (space).
-const PRINTABLE_START: u8 = 0x20;
-/// Last printable ASCII character (tilde).
-const PRINTABLE_END: u8 = 0x7E;
-/// Start of CSI final byte range.
-const CSI_FINAL_START: u8 = 0x40;
-/// End of CSI final byte range.
-const CSI_FINAL_END: u8 = 0x7E;
+use libsys::Errno;
+use libsys::file::{STDIN, read_directory, sys_read, working_directory};
+use libsys::io::{CLR_BLUE, CLR_CYAN, CLR_GREEN, CLR_RESET, print, print_bytes};
 
-/// Read a line of input from stdin with basic editing support.
-pub fn read_line(buf: &mut [u8; LINE_MAX], cwd: &[u8]) -> usize {
-    let mut len: usize = 0;
-    let mut ch = [0u8; 1];
+use crate::builtins::BUILTINS;
+use crate::run::PROGRAM_DIRECTORY;
 
+const BACKSPACE: u8 = 0x08;
+const DELETE: u8 = 0x7F;
+const ESCAPE: u8 = 0x1B;
+
+/// Moves back, prints a space over the character, and moves back again.
+const ERASE_CHARACTER: &str = "\x08 \x08";
+
+enum Key {
+    Character(char),
+    Enter,
+    Backspace,
+    Tab,
+}
+
+/// Let the user type a line. `None` once there is no more input.
+pub fn read_line() -> Result<Option<String>, Errno> {
     loop {
-        let n = sys_read(STDIN, &mut ch);
-        if n == NEG_EINTR {
-            print("^C\n");
-            print_prompt(cwd);
-            len = 0;
-            continue;
-        }
-        if n <= 0 {
-            continue;
-        }
-
-        let c = ch[0];
-        match c {
-            b'\r' | b'\n' => {
-                print("\n");
-                return len;
-            }
-            BS | DEL if len > 0 => {
-                len -= 1;
-                print_bytes(&[BS, b' ', BS]);
-            }
-            b'\t' => {
-                try_complete(buf, &mut len, cwd);
-            }
-            ESC => {
-                let mut seq = [0u8; 1];
-                let n2 = sys_read(STDIN, &mut seq);
-                if n2 > 0 && seq[0] == b'[' {
-                    loop {
-                        let n3 = sys_read(STDIN, &mut seq);
-                        if n3 <= 0 || (seq[0] >= CSI_FINAL_START && seq[0] <= CSI_FINAL_END) {
-                            break;
-                        }
-                    }
-                }
-            }
-            PRINTABLE_START..=PRINTABLE_END if len < LINE_MAX => {
-                buf[len] = c;
-                len += 1;
-                print_bytes(&[c]);
-            }
-            _ => {}
+        print_prompt()?;
+        match edit_line() {
+            Err(Errno::Interrupted) => print("^C\n"),
+            other => return other,
         }
     }
 }
 
-/// Tab-complete command names.
-fn try_complete(buf: &mut [u8; LINE_MAX], len: &mut usize, cwd: &[u8]) {
-    let prefix = &buf[..*len];
+fn print_prompt() -> Result<(), Errno> {
+    print(CLR_CYAN);
+    print("eithne");
+    print(CLR_RESET);
+    print(":");
+    print(CLR_BLUE);
+    print_bytes(working_directory()?.to_bytes());
+    print(CLR_GREEN);
+    print("$ ");
+    print(CLR_RESET);
+    Ok(())
+}
 
-    let mut has_space = false;
-    let mut i = 0;
-    while i < prefix.len() {
-        if prefix[i] == b' ' {
-            has_space = true;
-            break;
-        }
-        i += 1;
-    }
-    if has_space {
-        return;
-    }
-
-    let mut matches = [0u8; 16];
-    let mut count: usize = 0;
-    for (idx, cmd) in COMMANDS.iter().enumerate() {
-        if cmd.len() >= prefix.len() && cmd[..prefix.len()] == *prefix && count < matches.len() {
-            matches[count] = idx as u8;
-            count += 1;
-        }
-    }
-
-    if count == 0 {
-        return;
-    }
-
-    if count == 1 {
-        let cmd = COMMANDS[matches[0] as usize];
-        for &b in &cmd[*len..] {
-            if *len < LINE_MAX {
-                buf[*len] = b;
-                *len += 1;
-                print_bytes(&[b]);
+fn edit_line() -> Result<Option<String>, Errno> {
+    let mut line = String::new();
+    while let Some(key) = read_key()? {
+        match key {
+            Key::Character(character) => {
+                line.push(character);
+                print(character.encode_utf8(&mut [0; 4]));
             }
+            Key::Enter => {
+                print("\n");
+                return Ok(Some(line));
+            }
+            Key::Backspace => {
+                if line.pop().is_some() {
+                    print(ERASE_CHARACTER);
+                }
+            }
+            Key::Tab => complete(&mut line)?,
         }
-        if *len < LINE_MAX {
-            buf[*len] = b' ';
-            *len += 1;
-            print_bytes(b" ");
-        }
-    } else {
-        print("\n");
-        for i in 0..count {
-            print_bytes(COMMANDS[matches[i] as usize]);
-            print("  ");
-        }
-        print("\n");
-        print_prompt(cwd);
-        print_bytes(&buf[..*len]);
     }
+    Ok(None)
+}
+
+/// Read the next key that has a meaning. `None` once there is no more input.
+fn read_key() -> Result<Option<Key>, Errno> {
+    while let Some(byte) = read_byte()? {
+        match byte {
+            b'\r' | b'\n' => return Ok(Some(Key::Enter)),
+            BACKSPACE | DELETE => return Ok(Some(Key::Backspace)),
+            b'\t' => return Ok(Some(Key::Tab)),
+            b' '..=b'~' => return Ok(Some(Key::Character(byte.into()))),
+            ESCAPE => skip_escape_sequence()?,
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// Skip what terminals send for keys such as the arrows.
+fn skip_escape_sequence() -> Result<(), Errno> {
+    if read_byte()? == Some(b'[') {
+        while !matches!(read_byte()?, None | Some(b'@'..=b'~')) {}
+    }
+    Ok(())
+}
+
+fn read_byte() -> Result<Option<u8>, Errno> {
+    let mut byte = [0];
+    let length = sys_read(STDIN, &mut byte)?;
+    Ok((length > 0).then_some(byte[0]))
+}
+
+/// Complete the name of a command, or list the ones that are possible.
+fn complete(line: &mut String) -> Result<(), Errno> {
+    if line.contains(' ') {
+        return Ok(());
+    }
+    let mut names = command_names()?;
+    names.retain(|name| name.starts_with(line.as_str()));
+    match names.as_slice() {
+        [] => {}
+        [name] => {
+            print(&name[line.len()..]);
+            print(" ");
+            line.clone_from(name);
+            line.push(' ');
+        }
+        several => {
+            print("\n");
+            for name in several {
+                print(name);
+                print("  ");
+            }
+            print("\n");
+            print_prompt()?;
+            print(line);
+        }
+    }
+    Ok(())
+}
+
+/// The names of all builtins and programs in alphabetical order.
+fn command_names() -> Result<Vec<String>, Errno> {
+    let programs = read_directory(PROGRAM_DIRECTORY)?;
+    let program_names = programs
+        .iter()
+        .filter_map(|program| str::from_utf8(program.name()).ok());
+    let builtin_names = BUILTINS.iter().map(|builtin| builtin.name);
+
+    let mut names: Vec<String> = Vec::new();
+    for name in program_names.chain(builtin_names) {
+        // The sort functions would add 6 KB to the shell.
+        let position = names.partition_point(|other| other.as_str() < name);
+        names.insert(position, name.into());
+    }
+    Ok(names)
 }

@@ -172,9 +172,10 @@ impl FileSystem for RamFs {
         if inode.file_type == FileType::Directory {
             return Err(Errno::IsADirectory);
         }
-        let available = inode.data.len().saturating_sub(cursor);
-        let to_read = buf.len().min(available);
-        buf[..to_read].copy_from_slice(&inode.data[cursor..cursor + to_read]);
+        // The cursor is past the end if the file was truncated since.
+        let available = inode.data.get(cursor..).unwrap_or_default();
+        let to_read = buf.len().min(available.len());
+        buf[..to_read].copy_from_slice(&available[..to_read]);
 
         // Update cursor (immutable borrow of inodes is done).
         // Cursor update: entry was already validated above, so absence is unreachable.

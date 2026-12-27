@@ -95,8 +95,9 @@ A program's stack and zeroed data start out as promises in its page tables. The 
 of such a page is a page fault, or a lookup by the kernel for a system call, and only then
 does the page get memory. The same happens at the first write to a page that processes
 share after a `fork`: the writer gets a copy. A program can therefore run out of memory at
-any write, and the kernel then ends it. Heap pages get their memory at once, so that `brk`
-can report that there is none left.
+any write. The kernel then ends the process that uses the most, and the program goes on
+once that has made room. Heap pages get their memory at once, so that `brk` can report that
+there is none left.
 
 The kernel itself never relies on an allocation. A system call that needs memory returns
 `NoMemory` when there is none, and blocking, waking or ending a task takes no memory at

@@ -12,6 +12,7 @@ use crate::mm::addr::VirtAddr;
 use crate::println;
 use crate::process::signal::force_signal;
 use crate::process::with_current_process;
+use crate::sched::end_largest_process;
 
 pub const NMI: u8 = 2;
 pub const BREAKPOINT: u8 = 3;
@@ -75,7 +76,8 @@ pub fn handle_exception(vector: u8, frame: &TrapFrame) {
 }
 
 /// Provide the page that the program needs to go on, or send a signal if it may
-/// not use that page.
+/// not use that page. Without memory for the page, the program gets here again
+/// once there is some.
 fn handle_page_fault(error_code: u64) {
     let address = faulting_address();
     let page = with_current_process(|process| {
@@ -91,7 +93,7 @@ fn handle_page_fault(error_code: u64) {
     });
     match page {
         Ok(_) => {}
-        Err(Errno::NoMemory) => force_signal(Signal::Kill),
+        Err(Errno::NoMemory) => end_largest_process(),
         Err(_) => force_signal(Signal::SegmentationFault),
     }
 }

@@ -1,7 +1,7 @@
-pub mod context;
 pub mod fd;
 pub mod process;
 pub mod round_robin;
+pub mod stack;
 pub mod user;
 
 pub use fd::FdTable;
@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use abi::{Errno, Signal};
 
+use crate::arch::context::switch_stacks;
 use crate::arch::cpu::{InterruptGuard, halt};
 use crate::arch::paging::load_page_tables;
 use crate::arch::syscall::set_syscall_stack;
@@ -18,7 +19,6 @@ use crate::fs::vfs;
 use crate::ipc::pipe::pipe_close;
 use crate::println;
 use crate::sync::{IrqSpinlock, Once};
-use context::yield_now;
 use fd::FdKind;
 use process::Task;
 use round_robin::{PendingSwitch, RoundRobinScheduler};
@@ -92,7 +92,7 @@ pub fn timer_tick() {
 /// Pick the task to resume at the end of an interrupt.
 ///
 /// Called by `isr_common` with interrupts off and `interrupted_rsp` pointing
-/// at the `InterruptFrame` on the current kernel stack. Returns the RSP of the
+/// at the `TrapFrame` on the current kernel stack. Returns the RSP of the
 /// frame to resume, which is the same one unless another task takes over.
 pub extern "C" fn check_resched(interrupted_rsp: u64) -> u64 {
     if !NEED_RESCHED.swap(false, Ordering::AcqRel) {
@@ -130,7 +130,7 @@ fn switch_task(prepare: impl FnOnce(&mut RoundRobinScheduler) -> bool) {
         activate_task(&switch);
         // SAFETY: interrupts are off, so the task has not moved since it was
         // queued, and `new_rsp` is the frame that the next task stopped at.
-        unsafe { yield_now(switch.old_rsp_ptr, switch.new_rsp) };
+        unsafe { switch_stacks(switch.old_rsp_ptr, switch.new_rsp) };
     }
 }
 

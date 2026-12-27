@@ -3,9 +3,10 @@
 use abi::{Signal, SignalSet, WaitStatus};
 use kernel_core::signal::{Delivery, HandlerCall, SignalState};
 
-use crate::arch::syscall::{SyscallFrame, USER_RFLAGS};
+use crate::arch::context::resume_frame;
+use crate::arch::trap_frame::TrapFrame;
+use crate::mm::addr::VirtAddr;
 use crate::mm::user_memory::{FromUser, ToUser, UserPtr};
-use crate::sched::context::resume_frame;
 use crate::sched::{exit_current, with_current_task};
 
 /// What a signal handler finds on its stack.
@@ -16,7 +17,7 @@ use crate::sched::{exit_current, with_current_task};
 #[repr(C)]
 struct SignalFrame {
     restorer: usize,
-    interrupted: SyscallFrame,
+    interrupted: TrapFrame,
     blocked_before: SignalSet,
     reserved: u32,
 }
@@ -29,11 +30,11 @@ unsafe impl ToUser for SignalFrame {}
 /// Deliver the current task's next waiting signal, if it has one.
 ///
 /// `frame` must be one that returns to user mode. This is called on both ways
-/// back there: the end of `syscall_dispatch`, and `sched_iretq_exit`.
+/// back there: the end of `syscall_dispatch`, and `resume_task`.
 ///
 /// The frame is rewritten to run the signal's handler, or the task ends here
 /// if that is the signal's default action.
-pub extern "C" fn deliver_pending_signal(frame: &mut SyscallFrame) {
+pub extern "C" fn deliver_pending_signal(frame: &mut TrapFrame) {
     let delivery = with_current_task(|task| {
         Ok(task
             .signals
@@ -48,7 +49,7 @@ pub extern "C" fn deliver_pending_signal(frame: &mut SyscallFrame) {
 }
 
 /// Make `frame` run a handler, with what it interrupts saved on its stack.
-fn enter_handler(frame: &mut SyscallFrame, call: &HandlerCall) {
+fn enter_handler(frame: &mut TrapFrame, call: &HandlerCall) {
     let address = signal_frame_address(frame.rsp);
     let saved = SignalFrame {
         restorer: call.restorer,
@@ -59,10 +60,11 @@ fn enter_handler(frame: &mut SyscallFrame, call: &HandlerCall) {
     if UserPtr::new(address).write(&saved).is_err() {
         end_with(Signal::SegmentationFault);
     }
-    frame.rip = call.handler as u64;
-    frame.rdi = call.signal.number().into();
-    frame.rsp = address as u64;
-    frame.rflags = USER_RFLAGS;
+    let handler = VirtAddr::new(call.handler as u64);
+    *frame = TrapFrame {
+        rdi: call.signal.number().into(),
+        ..TrapFrame::user(handler, VirtAddr::new(address as u64))
+    };
 }
 
 /// Where to put a `SignalFrame` below `stack_pointer`, so that the stack is
@@ -76,7 +78,7 @@ const fn signal_frame_address(stack_pointer: u64) -> usize {
 /// Resume the code that a signal handler interrupted, for `sigreturn`.
 ///
 /// The program may have changed the saved registers, or made them up.
-pub fn return_from_handler(frame: &mut SyscallFrame) -> ! {
+pub fn return_from_handler(frame: &mut TrapFrame) -> ! {
     let address = (frame.rsp as usize).wrapping_sub(size_of::<usize>());
     let Some((registers, blocked)) = UserPtr::<SignalFrame>::new(address)
         .read()

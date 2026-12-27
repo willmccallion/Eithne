@@ -9,6 +9,7 @@ use core::cell::UnsafeCell;
 use super::exception::{BREAKPOINT, DOUBLE_FAULT, NMI, handle_exception};
 use super::gdt;
 use super::interrupts::irq_handler;
+use super::trap_frame::{TrapFrame, push_registers};
 use crate::println;
 use crate::sched::check_resched;
 
@@ -61,44 +62,6 @@ impl IdtEntry {
     }
 }
 
-/// Full register state on the stack during an interrupt.
-/// Layout matches the push order in the assembly stubs.
-#[repr(C)]
-pub struct InterruptFrame {
-    // Pushed by our stub (15 GPRs):
-    pub r15: u64,
-    pub r14: u64,
-    pub r13: u64,
-    pub r12: u64,
-    pub r11: u64,
-    pub r10: u64,
-    pub r9: u64,
-    pub r8: u64,
-    pub rbp: u64,
-    pub rdi: u64,
-    pub rsi: u64,
-    pub rdx: u64,
-    pub rcx: u64,
-    pub rbx: u64,
-    pub rax: u64,
-    // Pushed by stub: vector number and error code
-    pub vector: u64,
-    pub error_code: u64,
-    // Pushed by CPU:
-    pub rip: u64,
-    pub cs: u64,
-    pub rflags: u64,
-    pub rsp: u64,
-    pub ss: u64,
-}
-
-impl InterruptFrame {
-    /// Whether a program was running, and not the kernel.
-    pub const fn is_from_user_mode(&self) -> bool {
-        self.cs == gdt::USER_CS as u64
-    }
-}
-
 /// Generate a stub for vectors where the CPU does NOT push an error code.
 macro_rules! isr_no_err {
     ($vec:literal) => {
@@ -138,27 +101,11 @@ macro_rules! isr_err {
 global_asm!(
     ".align 16",
     "isr_common:",
-    "push rax",
-    "push rbx",
-    "push rcx",
-    "push rdx",
-    "push rsi",
-    "push rdi",
-    "push rbp",
-    "push r8",
-    "push r9",
-    "push r10",
-    "push r11",
-    "push r12",
-    "push r13",
-    "push r14",
-    "push r15",
+    push_registers!(),
     // Unlike the other flags, the CPU keeps the interrupted program's DF.
     "cld",
-    // RCX = &InterruptFrame (first MS ABI arg)
     "mov rcx, rsp",
-    // Call the Rust interrupt dispatcher
-    "sub rsp, 32",       // shadow space
+    "sub rsp, 32", // shadow space
     "call {dispatch}",
     "add rsp, 32",
     // check_resched(interrupted RSP) returns the RSP of the task to resume.
@@ -166,7 +113,7 @@ global_asm!(
     "sub rsp, 32",
     "call {check_resched}",
     "mov rsp, rax",
-    "jmp sched_iretq_exit",
+    "jmp resume_task",
     dispatch       = sym interrupt_dispatch,
     check_resched  = sym check_resched,
 );
@@ -394,7 +341,7 @@ pub fn init() {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn interrupt_dispatch(frame: &InterruptFrame) {
+extern "C" fn interrupt_dispatch(frame: &TrapFrame) {
     let vector = frame.vector as u8;
     match vector {
         0..=EXCEPTION_END => handle_exception(vector, frame),

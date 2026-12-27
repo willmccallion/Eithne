@@ -73,7 +73,7 @@ flowchart LR
 | 32–47 | 8259 PIC IRQs (remapped from legacy 8–15) |
 | 48–255 | Reserved |
 
-Every exception stub pushes a full `InterruptFrame` (15 GPRs + vector + error code + CPU-pushed RIP/CS/RFLAGS/RSP/SS) and prints a register dump to COM1. Page faults additionally decode CR2.
+Every exception stub pushes a full `TrapFrame` (15 GPRs + vector + error code + CPU-pushed RIP/CS/RFLAGS/RSP/SS) and prints a register dump to COM1. Page faults additionally decode CR2.
 
 **IST stacks:** Double-fault and NMI use dedicated IST stacks from the TSS — a GPF inside the exception handler won't triple-fault.
 

@@ -3,4 +3,4 @@
 
 mod x86_64;
 
-pub use x86_64::{cpu, gdt, init_interrupts, io, paging, serial, syscall};
+pub use x86_64::{context, cpu, init_interrupts, io, paging, serial, syscall, trap_frame};

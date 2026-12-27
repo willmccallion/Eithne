@@ -18,14 +18,14 @@ use kernel_core::signal::SignalState;
 
 use super::gdt::{KERNEL_CS, SYSRET_SELECTOR_BASE, USER_CS, USER_DS, set_rsp0};
 use super::paging::load_page_tables;
+use super::trap_frame::{TrapFrame, pop_registers, push_registers};
 use crate::fs::vfs;
 use crate::ipc::signal::{deliver_pending_signal, return_from_handler};
 use crate::loader::{self, LoadedProgram};
-use crate::mm::layout::USER_SPACE_END;
 use crate::mm::user_memory::{UserPtr, read_c_string};
-use crate::sched::context::{InterruptFrame, TaskStack};
 use crate::sched::fd::FdTable;
 use crate::sched::process::{Task, TaskState};
+use crate::sched::stack::TaskStack;
 use crate::syscall::dispatch::{copy_and_resolve_path, dispatch};
 use crate::{println, sched};
 
@@ -139,58 +139,25 @@ global_asm!(
     "mov qword ptr [rip + {USER_RSP}], rsp",
     // Switch to kernel stack.
     "mov rsp, qword ptr [rip + {KSTACK_TOP}]",
-    // Build a syscall frame on the kernel stack:
-    //   [ss, user_rsp, rflags, cs, rip] — mirrors iretq frame layout
-    //   then error_code + vector slots, then all GPRs
+    // Build a TrapFrame, starting with what the CPU saves for an interrupt.
     "push {USER_DS}",
-    "push qword ptr [rip + {USER_RSP}]", // user RSP
-    "push r11",      // user RFLAGS (saved by CPU)
+    "push qword ptr [rip + {USER_RSP}]",
+    "push r11", // user RFLAGS
     "push {USER_CS}",
-    "push rcx",      // user RIP (saved by CPU)
-    "push 0",        // error_code slot
-    "push 0xfe",     // vector = 0xFE (syscall pseudo-vector)
-    "push rax",      // rax (syscall number)
-    "push rbx",
-    "push rcx",      // user RIP copy
-    "push rdx",
-    "push rsi",
-    "push rdi",
-    "push rbp",
-    "push r8",
-    "push r9",
-    "push r10",
-    "push r11",      // user RFLAGS copy
-    "push r12",
-    "push r13",
-    "push r14",
-    "push r15",      // original R15 (preserved)
+    "push rcx", // user RIP
+    "push 0",   // error code
+    "push 0",   // vector
+    push_registers!(),
     // Re-enable interrupts now that we're on the kernel stack.
     "sti",
-    // Call the Rust dispatcher: syscall_dispatch(frame: &mut SyscallFrame)
-    // MS ABI: first arg in RCX.
     "mov rcx, rsp",
-    "sub rsp, 32",
+    "sub rsp, 32", // shadow space
     "call {dispatch}",
     "add rsp, 32",
     // Disable interrupts before touching user state.
     "cli",
-    // Restore GPRs from frame (RAX = return value written by dispatcher).
-    "pop r15",
-    "pop r14",
-    "pop r13",
-    "pop r12",
-    "pop r11",    // restore R11 = user RFLAGS for SYSRET
-    "pop r10",
-    "pop r9",
-    "pop r8",
-    "pop rbp",
-    "pop rdi",
-    "pop rsi",
-    "pop rdx",
-    "pop rcx",    // restore RCX = user RIP for SYSRET
-    "pop rbx",
-    "pop rax",    // return value
-    "add rsp, 16", // skip vector + error_code
+    pop_registers!(),
+    "add rsp, 16", // vector and error code
     "pop rcx",    // user RIP  → RCX for SYSRET
     "add rsp, 8", // skip CS slot
     "pop r11",    // user RFLAGS → R11 for SYSRET
@@ -236,64 +203,8 @@ pub fn set_syscall_stack(rsp_top: u64) {
     set_rsp0(rsp_top);
 }
 
-/// Register state saved on the kernel stack by `syscall_entry`.
-/// Layout must match the push sequence above exactly.
-#[derive(Clone, Copy, Default)]
-#[repr(C)]
-pub struct SyscallFrame {
-    pub r15: u64,
-    pub r14: u64,
-    pub r13: u64,
-    pub r12: u64,
-    pub r11: u64, // user RFLAGS
-    pub r10: u64,
-    pub r9: u64,
-    pub r8: u64,
-    pub rbp: u64,
-    pub rdi: u64,
-    pub rsi: u64,
-    pub rdx: u64,
-    pub rcx: u64, // user RIP
-    pub rbx: u64,
-    pub rax: u64, // syscall number / return value
-    pub vector: u64,
-    pub error_code: u64,
-    pub rip: u64, // user RIP (for iretq compat)
-    pub cs: u64,
-    pub rflags: u64,
-    pub rsp: u64, // user RSP
-    pub ss: u64,
-}
-
-impl SyscallFrame {
-    const fn arguments(&self) -> [usize; 6] {
-        [
-            self.rdi as usize,
-            self.rsi as usize,
-            self.rdx as usize,
-            self.r10 as usize,
-            self.r8 as usize,
-            self.r9 as usize,
-        ]
-    }
-
-    /// These registers, but sure to resume a program in user mode. `None` if
-    /// it would resume at an address that programs cannot use.
-    pub const fn for_user_mode(self) -> Option<Self> {
-        if self.rip >= USER_SPACE_END.as_u64() {
-            return None;
-        }
-        Some(Self {
-            cs: USER_CS as u64,
-            ss: USER_DS as u64,
-            rflags: USER_RFLAGS | self.rflags & ARITHMETIC_RFLAGS,
-            ..self
-        })
-    }
-}
-
 #[unsafe(no_mangle)]
-extern "C" fn syscall_dispatch(frame: &mut SyscallFrame) {
+extern "C" fn syscall_dispatch(frame: &mut TrapFrame) {
     let result = match Syscall::from_number(frame.rax as usize) {
         None => Err(Errno::InvalidSyscall),
         Some(Syscall::Fork) => fork(frame),
@@ -305,14 +216,7 @@ extern "C" fn syscall_dispatch(frame: &mut SyscallFrame) {
     deliver_pending_signal(frame);
 }
 
-/// RFLAGS with interrupts enabled + reserved bit 1.
-pub const USER_RFLAGS: u64 = 0x202;
-/// The RFLAGS bits that hold results of arithmetic, and the direction flag.
-const ARITHMETIC_RFLAGS: u64 = 0xCD5;
-/// Pseudo-vector number for user tasks created via fork (not a real IRQ).
-const USER_TASK_VECTOR: u64 = 0xFD;
-
-fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
+fn fork(parent_frame: &TrapFrame) -> SyscallResult {
     // This comes first because it can fail, and copied files need closing.
     let child_stack = TaskStack::allocate().ok_or(Errno::NoMemory)?;
 
@@ -353,29 +257,9 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
         None => return Err(Errno::NoMemory),
     };
 
-    let child_rsp = child_stack.place_frame(InterruptFrame {
-        r15: parent_frame.r15,
-        r14: parent_frame.r14,
-        r13: parent_frame.r13,
-        r12: parent_frame.r12,
-        r11: parent_frame.r11,
-        r10: parent_frame.r10,
-        r9: parent_frame.r9,
-        r8: parent_frame.r8,
-        rbp: parent_frame.rbp,
-        rdi: parent_frame.rdi,
-        rsi: parent_frame.rsi,
-        rdx: parent_frame.rdx,
-        rcx: parent_frame.rcx,
-        rbx: parent_frame.rbx,
-        rax: 0, // child gets 0 from fork
-        vector: USER_TASK_VECTOR,
-        error_code: 0,
-        rip: parent_frame.rip,
-        cs: USER_CS.into(),
-        rflags: USER_RFLAGS,
-        rsp: parent_frame.rsp,
-        ss: USER_DS.into(),
+    let child_rsp = child_stack.place_frame(TrapFrame {
+        rax: 0, // what fork returns in the child
+        ..*parent_frame
     });
 
     // Build child Task and add to scheduler.
@@ -431,22 +315,17 @@ fn copy_arguments(array: usize) -> Result<Vec<Vec<u8>>, Errno> {
 }
 
 /// Replace the running program. If this fails, that program goes on.
-fn exec(frame: &mut SyscallFrame) -> SyscallResult {
+fn exec(frame: &mut TrapFrame) -> SyscallResult {
     let path = copy_and_resolve_path(frame.rdi as usize)?;
     let arguments = copy_arguments(frame.rsi as usize)?;
     let mut program = loader::load(&read_file(&path)?)?;
     let block = ArgumentBlock::new(&arguments, program.stack_top);
     program.memory.write(block.start, &block.bytes)?;
 
-    let first_frame = SyscallFrame {
-        rip: program.entry_point.as_u64(),
-        rsp: block.start.as_u64(),
+    let first_frame = TrapFrame {
         rdi: arguments.len() as u64,
         rsi: block.start.as_u64(),
-        rflags: USER_RFLAGS,
-        cs: USER_CS.into(),
-        ss: USER_DS.into(),
-        ..SyscallFrame::default()
+        ..TrapFrame::user(program.entry_point, block.start)
     };
     switch_program(program)?;
     *frame = first_frame;

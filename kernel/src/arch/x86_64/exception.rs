@@ -6,7 +6,7 @@ use core::arch::asm;
 use abi::Signal;
 
 use super::cpu::halt;
-use super::idt::InterruptFrame;
+use super::trap_frame::TrapFrame;
 use crate::{println, sched};
 
 pub const NMI: u8 = 2;
@@ -54,7 +54,7 @@ impl Exception {
 }
 
 /// Send the program that caused an exception its signal, or halt the machine.
-pub fn handle_exception(vector: u8, frame: &InterruptFrame) {
+pub fn handle_exception(vector: u8, frame: &TrapFrame) {
     let exception = Exception::from_vector(vector);
     match exception.signal {
         Some(signal) if frame.is_from_user_mode() => sched::force_signal(signal),
@@ -63,7 +63,7 @@ pub fn handle_exception(vector: u8, frame: &InterruptFrame) {
 }
 
 /// Print what is known about an exception in the kernel, and halt.
-fn halt_with(name: &str, frame: &InterruptFrame) -> ! {
+fn halt_with(name: &str, frame: &TrapFrame) -> ! {
     println!();
     println!("========================================");
     println!("  KERNEL PANIC: {}", name);
@@ -94,7 +94,7 @@ fn print_page_fault_flags(error_code: u64) {
     );
 }
 
-fn print_registers(frame: &InterruptFrame) {
+fn print_registers(frame: &TrapFrame) {
     let cr2: u64;
     let cr3: u64;
     // SAFETY: reading these registers changes nothing.

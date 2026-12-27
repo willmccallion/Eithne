@@ -22,7 +22,9 @@ use libsys::{WaitStatus, entry_point};
 use cases::{Case, SUITES};
 use child::run_in_child;
 
-const PASSED: WaitStatus = WaitStatus::Exited(EXIT_SUCCESS);
+/// What a case exits with if it passes. A process that went astray because the
+/// kernel is broken could easily end with 0, but hardly with this.
+const PASSED: u8 = 77;
 
 entry_point!(run_all_cases);
 
@@ -37,7 +39,7 @@ fn run_all_cases(_arguments: Arguments) -> u8 {
 
 fn report_case(case: &Case) {
     match run_in_child(|| exit_code(case)) {
-        Ok(PASSED) => report(format_args!("{}: ok\n", case.name)),
+        Ok(WaitStatus::Exited(PASSED)) => report(format_args!("{}: ok\n", case.name)),
         Ok(status) => report(format_args!("{}: FAILED, ended as {status:?}\n", case.name)),
         Err(errno) => report(format_args!("{}: FAILED to run, {errno:?}\n", case.name)),
     }
@@ -45,7 +47,7 @@ fn report_case(case: &Case) {
 
 fn exit_code(case: &Case) -> u8 {
     match (case.run)() {
-        Ok(()) => EXIT_SUCCESS,
+        Ok(()) => PASSED,
         Err(failure) => {
             report(format_args!("{}: {failure}\n", case.name));
             EXIT_FAILURE

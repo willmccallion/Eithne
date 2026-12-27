@@ -3,9 +3,10 @@ use alloc::string::String;
 
 use kernel_core::signal::SignalState;
 
-use super::context::{InterruptFrame, TaskStack};
 use super::fd::FdTable;
+use super::stack::TaskStack;
 use crate::arch::paging::AddressSpace;
+use crate::arch::trap_frame::TrapFrame;
 use crate::mm::heap_range::HeapRange;
 
 /// Tells tasks apart. No two tasks ever have the same one.
@@ -23,7 +24,7 @@ pub enum TaskState {
 pub struct Task {
     pub id: TaskId,
     pub state: TaskState,
-    /// RSP pointing at the task's `InterruptFrame` on its kernel stack.
+    /// RSP pointing at the task's `TrapFrame` on its kernel stack.
     pub saved_rsp: u64,
     pub stack: TaskStack,
     pub name: &'static str,
@@ -44,7 +45,7 @@ pub struct Task {
 impl Task {
     pub fn new(id: TaskId, name: &'static str, entry_fn: fn() -> !) -> Option<Self> {
         let stack = TaskStack::allocate()?;
-        let first_frame = InterruptFrame::for_kernel_thread(entry_fn, stack.top());
+        let first_frame = TrapFrame::kernel(entry_fn, stack.top());
         Some(Self {
             id,
             state: TaskState::Ready,

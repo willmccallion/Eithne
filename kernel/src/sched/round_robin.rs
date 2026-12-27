@@ -42,7 +42,7 @@ const TIMESLICE: usize = 2;
 pub struct PendingSwitch {
     /// Where to write the outgoing task's saved RSP.
     pub old_rsp_ptr: *mut u64,
-    /// Incoming task's saved RSP (points at an InterruptFrame).
+    /// Incoming task's saved RSP (points at a `TrapFrame`).
     pub new_rsp: u64,
     /// Incoming task's kernel stack top (for SYSCALL_KSTACK_TOP).
     pub new_kstack_top: u64,

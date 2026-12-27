@@ -1,6 +1,7 @@
+pub mod context;
 pub mod cpu;
 mod exception;
-pub mod gdt;
+mod gdt;
 mod idt;
 mod interrupts;
 pub mod io;
@@ -8,6 +9,7 @@ mod page_table;
 pub mod paging;
 pub mod serial;
 pub mod syscall;
+pub mod trap_frame;
 
 use crate::println;
 

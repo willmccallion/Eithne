@@ -92,9 +92,7 @@ pub fn send_eoi(irq: u8) {
 pub fn irq_handler(irq: u8) {
     match irq {
         IRQ_TIMER => {
-            // Signal the scheduler; the actual switch happens in check_resched
-            // at the isr_common exit path, after the full InterruptFrame is on
-            // the stack and the Rust handler has returned.
+            // The switch itself happens in check_resched, after this returns.
             sched::timer_tick();
         }
         IRQ_KEYBOARD => {

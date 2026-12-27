@@ -16,6 +16,7 @@ impl Process {
             signals: self.signals.for_child(),
             working_directory: self.working_directory.try_clone()?,
             parent: Some(id),
+            is_ending_for_memory: false,
         })
     }
 }

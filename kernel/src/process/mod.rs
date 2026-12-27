@@ -35,6 +35,8 @@ pub struct Process {
     pub working_directory: AbsolutePath,
     /// `None` for the first process.
     pub parent: Option<TaskId>,
+    /// Whether it was told to end so that others can have its memory.
+    pub is_ending_for_memory: bool,
 }
 
 /// Start the first process, which runs the program at `path`.
@@ -52,6 +54,7 @@ pub fn start_first(path: &AbsolutePath) -> Result<TaskId, Errno> {
         signals: SignalState::new(),
         working_directory: AbsolutePath::root(),
         parent: None,
+        is_ending_for_memory: false,
     };
     sched::spawn(process, first_frame)
 }

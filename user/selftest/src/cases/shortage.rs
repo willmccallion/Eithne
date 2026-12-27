@@ -1,15 +1,18 @@
 //! What happens to calls when the machine has no memory left.
 
 use core::ffi::CStr;
+use core::hint::black_box;
 use core::mem::MaybeUninit;
 
 use libsys::file::{
-    Fd, OpenFile, sys_chdir, sys_close, sys_dup2, sys_pipe, sys_readdir, sys_stat, sys_unlink,
+    Fd, OpenFile, sys_chdir, sys_close, sys_dup2, sys_pipe, sys_read, sys_readdir, sys_stat,
+    sys_unlink, sys_write,
 };
 use libsys::memory::{grow, shrink};
-use libsys::process::EXIT_FAILURE;
-use libsys::{Errno, OpenFlags, WaitStatus};
+use libsys::process::{EXIT_FAILURE, spawn, wait_for};
+use libsys::{Errno, OpenFlags, Signal, WaitStatus};
 
+use super::memory::unused_memory;
 use super::processes::exec_write_program;
 use super::{Case, cases};
 use crate::check::{Failure, expect};
@@ -18,6 +21,7 @@ use crate::child::run_in_child;
 pub const CASES: &[Case] = cases![
     calls_report_that_memory_ran_out,
     a_refused_exec_leaves_the_program_running,
+    the_largest_process_ends_for_one_in_need,
 ];
 
 const PAGE: usize = 4096;
@@ -134,4 +138,22 @@ fn a_refused_exec_leaves_the_program_running() -> Result<(), Failure> {
         EXIT_FAILURE
     })?;
     expect(status == WaitStatus::Exited(0), "exec works in the end")
+}
+
+fn the_largest_process_ends_for_one_in_need() -> Result<(), Failure> {
+    let ready = sys_pipe()?;
+    let silent = sys_pipe()?;
+    let largest = spawn(|| {
+        fill_memory();
+        let _ = sys_write(ready.writer, b"!");
+        let _ = sys_read(silent.reader, &mut [0; 1]);
+        EXIT_FAILURE
+    })?;
+    sys_close(ready.writer)?;
+    let _ = sys_read(ready.reader, &mut [0; 1])?;
+    black_box(unused_memory()).fill(1);
+    expect(
+        wait_for(largest)? == WaitStatus::Signaled(Signal::Kill),
+        "the largest process ends",
+    )
 }

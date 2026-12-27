@@ -2,6 +2,7 @@
 
 mod children;
 mod scheduler;
+mod shortage;
 mod slot;
 pub mod stack;
 mod task;
@@ -21,6 +22,7 @@ use task::{Task, TaskBody};
 
 pub use children::{Child, wait_for_child};
 pub use scheduler::Leave;
+pub use shortage::end_largest_process;
 pub use task::TaskId;
 pub use wait_queue::WaitQueue;
 

@@ -151,6 +151,18 @@ impl AddressSpace {
             .map(|(start, _)| start)
     }
 
+    /// How many pages have memory, which includes those that are shared.
+    pub fn page_count(&self) -> usize {
+        let mut count = 0;
+        let _ = self.walk(&mut |node| {
+            if let Node::Page(_, entry) = node {
+                count += usize::from(entry.is_present());
+            }
+            Ok(())
+        });
+        count
+    }
+
     /// Promise a page of zeroes at `address`. It takes up memory only once the
     /// program or the kernel uses it.
     pub fn reserve_page(

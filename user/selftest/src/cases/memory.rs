@@ -82,7 +82,7 @@ fn heap_grows_to_half_of_a_tiny_machine() -> Result<(), Failure> {
 }
 
 /// Memory that the program has from the start, and that nothing has used yet.
-fn unused_memory() -> &'static mut [u8; TWO_PAGES] {
+pub fn unused_memory() -> &'static mut [u8; TWO_PAGES] {
     static mut UNUSED: [u8; TWO_PAGES] = [0; TWO_PAGES];
     let unused = &raw mut UNUSED;
     // SAFETY: each case runs in a process of its own and calls this once.

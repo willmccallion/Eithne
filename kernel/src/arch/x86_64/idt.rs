@@ -21,6 +21,15 @@ const EXCEPTION_END: u8 = 31;
 const IRQ_BASE: u8 = 32;
 /// Last PIC IRQ vector (IRQ15).
 const IRQ_END: u8 = 47;
+/// What the stub that all later vectors share reports.
+const UNUSED_VECTOR: u8 = IRQ_END + 1;
+const STUB_COUNT: usize = UNUSED_VECTOR as usize + 1;
+
+/// The exceptions for which the CPU pushes an error code, a bit for each.
+const VECTORS_WITH_ERROR_CODE: u32 = 1 << 8 | 0b11111 << 10 | 1 << 17 | 1 << 21 | 1 << 29 | 1 << 30;
+
+/// The distance between the stubs of two vectors.
+const STUB_SIZE: usize = 16;
 
 /// A single IDT gate descriptor (16 bytes in 64-bit mode).
 #[derive(Clone, Copy)]
@@ -62,37 +71,30 @@ impl IdtEntry {
     }
 }
 
-/// Generate a stub for vectors where the CPU does NOT push an error code.
-macro_rules! isr_no_err {
-    ($vec:literal) => {
-        concat!(
-            ".align 16\n",
-            "isr_stub_",
-            stringify!($vec),
-            ":\n",
-            "push 0\n",
-            "push ",
-            stringify!($vec),
-            "\n",
-            "jmp isr_common\n",
-        )
-    };
-}
+// A stub for each vector in use, which completes the TrapFrame with an error code, if
+// the CPU does not push one, and the vector.
+global_asm!(
+    ".balign {STUB_SIZE}",
+    "interrupt_stubs:",
+    ".set vector, 0",
+    ".rept {STUB_COUNT}",
+    ".balign {STUB_SIZE}",
+    ".if vector > {EXCEPTION_END} || (({VECTORS_WITH_ERROR_CODE} >> vector) & 1) == 0",
+    "push 0",
+    ".endif",
+    ".byte 0x68", // push, with the 32-bit number that follows
+    ".long vector",
+    "jmp isr_common",
+    ".set vector, vector + 1",
+    ".endr",
+    STUB_SIZE = const STUB_SIZE,
+    STUB_COUNT = const STUB_COUNT,
+    EXCEPTION_END = const EXCEPTION_END,
+    VECTORS_WITH_ERROR_CODE = const VECTORS_WITH_ERROR_CODE,
+);
 
-/// Generate a stub for vectors where the CPU pushes an error code.
-macro_rules! isr_err {
-    ($vec:literal) => {
-        concat!(
-            ".align 16\n",
-            "isr_stub_",
-            stringify!($vec),
-            ":\n",
-            "push ",
-            stringify!($vec),
-            "\n",
-            "jmp isr_common\n",
-        )
-    };
+unsafe extern "C" {
+    static interrupt_stubs: [[u8; STUB_SIZE]; STUB_COUNT];
 }
 
 // Common handler: save registers, call the Rust dispatcher, then resume the
@@ -118,183 +120,6 @@ global_asm!(
     check_resched  = sym check_resched,
 );
 
-// Exception stubs (vectors 0-31)
-global_asm!(
-    isr_no_err!(0),  // #DE
-    isr_no_err!(1),  // #DB
-    isr_no_err!(2),  // #NMI
-    isr_no_err!(3),  // #BP
-    isr_no_err!(4),  // #OF
-    isr_no_err!(5),  // #BR
-    isr_no_err!(6),  // #UD
-    isr_no_err!(7),  // #NM
-    isr_err!(8),     // #DF
-    isr_no_err!(9),  // coprocessor segment overrun
-    isr_err!(10),    // #TS
-    isr_err!(11),    // #NP
-    isr_err!(12),    // #SS
-    isr_err!(13),    // #GP
-    isr_err!(14),    // #PF
-    isr_no_err!(15), // reserved
-    isr_no_err!(16), // #MF
-    isr_err!(17),    // #AC
-    isr_no_err!(18), // #MC
-    isr_no_err!(19), // #XM
-    isr_no_err!(20), // #VE
-    isr_err!(21),    // #CP
-    isr_no_err!(22),
-    isr_no_err!(23),
-    isr_no_err!(24),
-    isr_no_err!(25),
-    isr_no_err!(26),
-    isr_no_err!(27),
-    isr_no_err!(28), // #HV
-    isr_err!(29),    // #VC
-    isr_err!(30),    // #SX
-    isr_no_err!(31), // reserved
-);
-
-// PIC IRQ stubs (vectors 32-47)
-global_asm!(
-    isr_no_err!(32),
-    isr_no_err!(33),
-    isr_no_err!(34),
-    isr_no_err!(35),
-    isr_no_err!(36),
-    isr_no_err!(37),
-    isr_no_err!(38),
-    isr_no_err!(39),
-    isr_no_err!(40),
-    isr_no_err!(41),
-    isr_no_err!(42),
-    isr_no_err!(43),
-    isr_no_err!(44),
-    isr_no_err!(45),
-    isr_no_err!(46),
-    isr_no_err!(47),
-);
-
-// Catch-all for vectors 48-255
-global_asm!(
-    ".align 16",
-    "isr_stub_unhandled:",
-    "push 0",
-    "push 0xFF",
-    "jmp isr_common",
-);
-
-// Import stub addresses into Rust.
-unsafe extern "C" {
-    fn isr_stub_0();
-    fn isr_stub_1();
-    fn isr_stub_2();
-    fn isr_stub_3();
-    fn isr_stub_4();
-    fn isr_stub_5();
-    fn isr_stub_6();
-    fn isr_stub_7();
-    fn isr_stub_8();
-    fn isr_stub_9();
-    fn isr_stub_10();
-    fn isr_stub_11();
-    fn isr_stub_12();
-    fn isr_stub_13();
-    fn isr_stub_14();
-    fn isr_stub_15();
-    fn isr_stub_16();
-    fn isr_stub_17();
-    fn isr_stub_18();
-    fn isr_stub_19();
-    fn isr_stub_20();
-    fn isr_stub_21();
-    fn isr_stub_22();
-    fn isr_stub_23();
-    fn isr_stub_24();
-    fn isr_stub_25();
-    fn isr_stub_26();
-    fn isr_stub_27();
-    fn isr_stub_28();
-    fn isr_stub_29();
-    fn isr_stub_30();
-    fn isr_stub_31();
-    fn isr_stub_32();
-    fn isr_stub_33();
-    fn isr_stub_34();
-    fn isr_stub_35();
-    fn isr_stub_36();
-    fn isr_stub_37();
-    fn isr_stub_38();
-    fn isr_stub_39();
-    fn isr_stub_40();
-    fn isr_stub_41();
-    fn isr_stub_42();
-    fn isr_stub_43();
-    fn isr_stub_44();
-    fn isr_stub_45();
-    fn isr_stub_46();
-    fn isr_stub_47();
-    fn isr_stub_unhandled();
-}
-
-/// Convert a function pointer to a u64 address.
-fn stub_addr(f: unsafe extern "C" fn()) -> u64 {
-    f as *const () as u64
-}
-
-/// Build the table of stub addresses, indexed by vector number.
-fn isr_stub_table() -> [u64; IDT_ENTRIES] {
-    let mut table = [stub_addr(isr_stub_unhandled); IDT_ENTRIES];
-    table[0] = stub_addr(isr_stub_0);
-    table[1] = stub_addr(isr_stub_1);
-    table[2] = stub_addr(isr_stub_2);
-    table[3] = stub_addr(isr_stub_3);
-    table[4] = stub_addr(isr_stub_4);
-    table[5] = stub_addr(isr_stub_5);
-    table[6] = stub_addr(isr_stub_6);
-    table[7] = stub_addr(isr_stub_7);
-    table[8] = stub_addr(isr_stub_8);
-    table[9] = stub_addr(isr_stub_9);
-    table[10] = stub_addr(isr_stub_10);
-    table[11] = stub_addr(isr_stub_11);
-    table[12] = stub_addr(isr_stub_12);
-    table[13] = stub_addr(isr_stub_13);
-    table[14] = stub_addr(isr_stub_14);
-    table[15] = stub_addr(isr_stub_15);
-    table[16] = stub_addr(isr_stub_16);
-    table[17] = stub_addr(isr_stub_17);
-    table[18] = stub_addr(isr_stub_18);
-    table[19] = stub_addr(isr_stub_19);
-    table[20] = stub_addr(isr_stub_20);
-    table[21] = stub_addr(isr_stub_21);
-    table[22] = stub_addr(isr_stub_22);
-    table[23] = stub_addr(isr_stub_23);
-    table[24] = stub_addr(isr_stub_24);
-    table[25] = stub_addr(isr_stub_25);
-    table[26] = stub_addr(isr_stub_26);
-    table[27] = stub_addr(isr_stub_27);
-    table[28] = stub_addr(isr_stub_28);
-    table[29] = stub_addr(isr_stub_29);
-    table[30] = stub_addr(isr_stub_30);
-    table[31] = stub_addr(isr_stub_31);
-    table[32] = stub_addr(isr_stub_32);
-    table[33] = stub_addr(isr_stub_33);
-    table[34] = stub_addr(isr_stub_34);
-    table[35] = stub_addr(isr_stub_35);
-    table[36] = stub_addr(isr_stub_36);
-    table[37] = stub_addr(isr_stub_37);
-    table[38] = stub_addr(isr_stub_38);
-    table[39] = stub_addr(isr_stub_39);
-    table[40] = stub_addr(isr_stub_40);
-    table[41] = stub_addr(isr_stub_41);
-    table[42] = stub_addr(isr_stub_42);
-    table[43] = stub_addr(isr_stub_43);
-    table[44] = stub_addr(isr_stub_44);
-    table[45] = stub_addr(isr_stub_45);
-    table[46] = stub_addr(isr_stub_46);
-    table[47] = stub_addr(isr_stub_47);
-    table
-}
-
 #[repr(C, align(16))]
 struct IdtStorage {
     entries: UnsafeCell<[IdtEntry; IDT_ENTRIES]>,
@@ -315,9 +140,11 @@ pub fn init() {
     println!("[idt] initializing ({} entries)", IDT_ENTRIES);
 
     let entries = unsafe { &mut *IDT_STORAGE.entries.get() };
-    let stubs = isr_stub_table();
+    // SAFETY: the assembly above has this many stubs of this size.
+    let stubs = unsafe { &interrupt_stubs };
 
-    for (vector, (entry, stub)) in (0..=u8::MAX).zip(entries.iter_mut().zip(stubs)) {
+    for (vector, entry) in (0..=u8::MAX).zip(entries.iter_mut()) {
+        let stub = &stubs[usize::from(vector.min(UNUSED_VECTOR))];
         let ist = match vector {
             DOUBLE_FAULT => 1,
             NMI => 2,
@@ -325,7 +152,7 @@ pub fn init() {
         };
         // Programs may run `int3`, but not raise any other interrupt.
         let dpl = if vector == BREAKPOINT { 3 } else { 0 };
-        *entry = IdtEntry::interrupt_gate(stub, gdt::KERNEL_CS, ist, dpl);
+        *entry = IdtEntry::interrupt_gate(stub.as_ptr() as u64, gdt::KERNEL_CS, ist, dpl);
     }
 
     let idtr = IdtPointer {
@@ -346,6 +173,6 @@ extern "C" fn interrupt_dispatch(frame: &TrapFrame) {
     match vector {
         0..=EXCEPTION_END => handle_exception(vector, frame),
         IRQ_BASE..=IRQ_END => irq_handler(vector - IRQ_BASE),
-        _ => println!("[int] unhandled vector {}", vector),
+        _ => println!("[int] unexpected interrupt"),
     }
 }

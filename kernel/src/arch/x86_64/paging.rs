@@ -7,6 +7,8 @@
 use core::arch::asm;
 use core::ptr;
 
+use abi::Errno;
+
 use super::page_table::{Entry, EntryFlags, Level, PageTable, Pml4, Pt, entries_below};
 use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
 use crate::mm::frame;
@@ -42,12 +44,24 @@ impl PagePermissions {
     }
 }
 
-/// Why a page could not be mapped.
+/// Why a page could not be mapped or written to.
 #[derive(Debug)]
 pub enum MapError {
     OutOfMemory,
     AlreadyMapped,
+    NotMapped,
     OutsideUserSpace,
+}
+
+impl From<MapError> for Errno {
+    fn from(error: MapError) -> Self {
+        match error {
+            MapError::OutOfMemory => Self::NoMemory,
+            MapError::AlreadyMapped | MapError::NotMapped | MapError::OutsideUserSpace => {
+                Self::BadAddress
+            }
+        }
+    }
 }
 
 /// The top-level table that holds only the kernel's mappings.
@@ -113,28 +127,42 @@ impl AddressSpace {
             .map(|(start, _)| start)
     }
 
-    /// Map a new page of zeroes at `address` and return the frame behind it.
+    /// Map a new page of zeroes at `address`.
     pub fn map_zeroed_page(
         &mut self,
         address: VirtAddr,
         permissions: PagePermissions,
-    ) -> Result<PhysAddr, MapError> {
+    ) -> Result<(), MapError> {
         let entry = self.empty_entry(address)?;
         let page = frame::alloc_zeroed_frame().ok_or(MapError::OutOfMemory)?;
         *entry = Entry::new(page, permissions.entry_flags());
-        Ok(page)
+        Ok(())
+    }
+
+    /// Copy `source` to user pages from `start` on, even to those that the
+    /// program itself may only read.
+    pub fn write(&mut self, start: VirtAddr, source: &[u8]) -> Result<(), MapError> {
+        let mut address = start;
+        let mut rest = source;
+        while !rest.is_empty() {
+            let offset = address.offset_in_page();
+            let entry = self.user_entry_mut(address).ok_or(MapError::NotMapped)?;
+            let target = phys_to_virt(entry.target())
+                .offset(offset as u64)
+                .as_mut_ptr();
+            let (piece, later) = rest.split_at(rest.len().min(PAGE_SIZE - offset));
+            // SAFETY: the piece fits on the page, which belongs to this address
+            // space alone, and that is borrowed mutably.
+            unsafe { ptr::copy_nonoverlapping(piece.as_ptr(), target, piece.len()) };
+            address = address.offset(piece.len() as u64);
+            rest = later;
+        }
+        Ok(())
     }
 
     /// Unmap and free the user page at `address`, if there is one.
     pub fn free_page(&mut self, address: VirtAddr) {
-        let Some(entry) = self
-            .pml4_mut()
-            .table_mut(address)
-            .and_then(|pdpt| pdpt.table_mut(address))
-            .and_then(|pd| pd.table_mut(address))
-            .map(|pt| pt.entry_mut(address))
-            .filter(|entry| entry.contains(USER_PAGE))
-        else {
+        let Some(entry) = self.user_entry_mut(address) else {
             return;
         };
         let page = entry.target();
@@ -174,6 +202,15 @@ impl AddressSpace {
     fn user_entry(&self, address: VirtAddr) -> Option<Entry<Pt>> {
         let table = self.pml4().table(address)?.table(address)?.table(address)?;
         Some(table.entry(address)).filter(|entry| entry.contains(USER_PAGE))
+    }
+
+    fn user_entry_mut(&mut self, address: VirtAddr) -> Option<&mut Entry<Pt>> {
+        let table = self
+            .pml4_mut()
+            .table_mut(address)?
+            .table_mut(address)?
+            .table_mut(address)?;
+        Some(table.entry_mut(address)).filter(|entry| entry.contains(USER_PAGE))
     }
 
     /// The unused entry for a user page at `address`, adding tables as needed.

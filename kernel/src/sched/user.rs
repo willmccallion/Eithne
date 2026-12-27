@@ -1,7 +1,4 @@
-//! User-mode process creation from ELF binaries.
-//!
-//! Parses an ELF64 binary, maps its segments into a new user address space,
-//! and creates a ring-3 task.
+//! Creates the first process.
 
 use alloc::string::String;
 
@@ -9,34 +6,21 @@ use kernel_core::signal::SignalState;
 
 use crate::arch::x86_64::gdt::{USER_CS, USER_DS};
 use crate::arch::x86_64::syscall::USER_RFLAGS;
-use crate::elf::loader;
-use crate::elf::parser::Elf64Info;
-use crate::println;
+use crate::{loader, println};
 
 use super::context::{InterruptFrame, TaskStack};
 use super::fd::FdTable;
 use super::process::{Task, TaskState};
 use super::traits::TaskId;
 
-/// Create a user-mode task from an ELF binary.
+/// Create a user-mode task that is ready to run the program in `file`.
 ///
-/// Parses the ELF, loads segments into a new address space, and builds a
-/// task ready to run in ring 3.
-///
-/// Returns `None` on parse/load failure or OOM.
-pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]) -> Option<Task> {
-    let elf = match Elf64Info::parse(elf_data) {
-        Ok(e) => e,
-        Err(e) => {
-            println!("[user] ELF parse error: {:?}", e);
-            return None;
-        }
-    };
-
-    let loaded = match loader::load_elf(&elf) {
-        Ok(l) => l,
-        Err(e) => {
-            println!("[user] ELF load error: {:?}", e);
+/// Returns `None` if the file is not a program or there is not enough memory.
+pub fn create_user_task_from_elf(id: TaskId, name: &'static str, file: &[u8]) -> Option<Task> {
+    let loaded = match loader::load(file) {
+        Ok(loaded) => loaded,
+        Err(errno) => {
+            println!("[user] cannot load {}: {:?}", name, errno);
             return None;
         }
     };
@@ -60,16 +44,16 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
         rax: 0,
         vector: 0xFD, // user task pseudo-vector
         error_code: 0,
-        rip: loaded.entry_point,
+        rip: loaded.entry_point.as_u64(),
         cs: USER_CS.into(),
         rflags: USER_RFLAGS,
-        rsp: loaded.stack_top,
+        rsp: loaded.stack_top.as_u64(),
         ss: USER_DS.into(),
     });
 
     println!(
-        "[user] ELF loaded: entry={:#x} stack_top={:#x}",
-        loaded.entry_point, loaded.stack_top
+        "[user] loaded {}: entry={} stack_top={}",
+        name, loaded.entry_point, loaded.stack_top
     );
 
     Some(Task {
@@ -78,7 +62,7 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
         saved_rsp,
         stack,
         name,
-        aspace: Some(loaded.aspace),
+        aspace: Some(loaded.memory),
         fd_table: Some(FdTable::new_with_stdio()),
         parent: None,
         signals: Some(SignalState::new()),

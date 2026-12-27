@@ -16,10 +16,10 @@ mod chunk;
 mod tests;
 
 use core::alloc::Layout;
-use core::ptr::{self, NonNull};
+use core::ptr::NonNull;
 
 use bins::Bins;
-use chunk::{ALIGNMENT, Chunk, MIN_CHUNK_SIZE, chunk_size_for};
+use chunk::{ALIGNMENT, Chunk, Free, MIN_CHUNK_SIZE, Used, chunk_size_for, first_start_in};
 
 /// What the size of every region that the heap asks for is a multiple of.
 pub const PAGE_SIZE: usize = 4096;
@@ -36,9 +36,9 @@ const MIN_GROWTH: usize = 4 * PAGE_SIZE;
 pub struct Heap<G> {
     grow: G,
     bins: Bins,
-    /// The free chunk at the end of the newest region. It is never empty, and
-    /// the chunk before it is in use.
-    top: Option<Chunk>,
+    /// The chunk at the end of the newest region. It counts as in use, because
+    /// it is in no bin, and so does the one before it. It is never empty.
+    top: Option<Chunk<Used>>,
     /// The address after the newest region.
     end: usize,
 }
@@ -67,11 +67,9 @@ impl<G: FnMut(usize) -> Option<NonNull<u8>>> Heap<G> {
         } else {
             self.take_aligned(size, layout.align())?
         };
-        // SAFETY: the chunk was just taken, and has at least this size.
-        unsafe {
-            self.shrink(chunk, size);
-            Some(chunk.payload())
-        }
+        // SAFETY: the chunk was just taken for this size.
+        unsafe { self.shrink(chunk, size) };
+        Some(chunk.payload())
     }
 
     /// Takes back memory.
@@ -80,9 +78,10 @@ impl<G: FnMut(usize) -> Option<NonNull<u8>>> Heap<G> {
     ///
     /// `payload` must have come from this heap and not have been freed since.
     pub unsafe fn free(&mut self, payload: NonNull<u8>) {
-        // SAFETY: the caller guarantees that this is the payload of a chunk in
-        // use.
-        unsafe { self.release(Chunk::from_payload(payload)) };
+        // SAFETY: the heap gives out only payloads of chunks in use.
+        let chunk = unsafe { Chunk::from_payload(payload) };
+        // SAFETY: the caller gives the chunk back.
+        unsafe { self.release(chunk) };
     }
 
     /// Changes the size of memory that was allocated for `layout`, which may
@@ -99,77 +98,65 @@ impl<G: FnMut(usize) -> Option<NonNull<u8>>> Heap<G> {
         new_size: usize,
     ) -> Option<NonNull<u8>> {
         let size = chunk_size_for(new_size)?;
-        // SAFETY: the caller guarantees that this is the payload of a chunk in
-        // use, with as many bytes as the layout says.
-        unsafe {
-            let chunk = Chunk::from_payload(payload);
-            if size <= chunk.size() {
-                self.shrink(chunk, size);
-                return Some(payload);
-            }
-            let new_layout = Layout::from_size_align(new_size, layout.align()).ok()?;
-            let new_payload = self.allocate(new_layout)?;
-            ptr::copy_nonoverlapping(payload.as_ptr(), new_payload.as_ptr(), layout.size());
-            self.release(chunk);
-            Some(new_payload)
+        // SAFETY: the heap gives out only payloads of chunks in use.
+        let chunk = unsafe { Chunk::from_payload(payload) };
+        if size <= chunk.size() {
+            // SAFETY: the chunk is large enough, as was just checked.
+            unsafe { self.shrink(chunk, size) };
+            return Some(payload);
         }
+
+        let new_layout = Layout::from_size_align(new_size, layout.align()).ok()?;
+        let new_payload = self.allocate(new_layout)?;
+        // SAFETY: both are in use, and the new one is larger than the layout.
+        unsafe { payload.copy_to_nonoverlapping(new_payload, layout.size()) };
+        // SAFETY: the caller only uses the new memory from here on.
+        unsafe { self.release(chunk) };
+        Some(new_payload)
     }
 
-    /// Returns a chunk in use with at least `size` bytes.
-    fn take(&mut self, size: usize) -> Option<Chunk> {
+    /// Returns a chunk with at least `size` bytes.
+    fn take(&mut self, size: usize) -> Option<Chunk<Used>> {
         let Some(chunk) = self.bins.take(size) else {
             return self.take_from_top(size);
         };
-        // SAFETY: chunks in bins are valid, and those around them are in use.
-        unsafe {
-            chunk.set_used(chunk.size(), true);
-            chunk.mark_used_in_next();
-        }
-        Some(chunk)
+        // SAFETY: the chunk is no longer in a bin.
+        Some(unsafe { chunk.into_used() })
     }
 
-    /// Returns a chunk in use with at least `size` bytes, whose payload is a
-    /// multiple of `alignment`.
-    fn take_aligned(&mut self, size: usize, alignment: usize) -> Option<Chunk> {
+    /// Returns a chunk with at least `size` bytes, whose payload is a multiple
+    /// of `alignment`.
+    fn take_aligned(&mut self, size: usize, alignment: usize) -> Option<Chunk<Used>> {
         let chunk = self.take(size.checked_add(alignment)?.checked_add(ALIGNMENT)?)?;
-        // SAFETY: the chunk has room for the gap in front and `size` bytes, and
-        // the one before it is in use, like it is for every chunk just taken.
-        unsafe {
-            let mut gap = chunk.payload().align_offset(alignment);
-            if gap == 0 {
-                return Some(chunk);
-            }
-            if gap < MIN_CHUNK_SIZE {
-                gap += alignment;
-            }
-            let aligned = chunk.offset(gap);
-            aligned.set_used(chunk.size() - gap, true);
-            chunk.set_used(gap, true);
-            self.release(chunk);
-            Some(aligned)
+        let mut gap = chunk.payload().align_offset(alignment);
+        if gap == 0 {
+            return Some(chunk);
         }
+        if gap < MIN_CHUNK_SIZE {
+            gap += alignment;
+        }
+        // SAFETY: the chunk has room for the gap and `size` more bytes, and both
+        // payloads are aligned.
+        let aligned = unsafe { chunk.split(gap) };
+        // SAFETY: nobody has been given the gap.
+        unsafe { self.release(chunk) };
+        Some(aligned)
     }
 
     /// Splits off the start of the top, which grows if it has to.
-    fn take_from_top(&mut self, size: usize) -> Option<Chunk> {
+    fn take_from_top(&mut self, size: usize) -> Option<Chunk<Used>> {
         let needed = size.checked_add(ALIGNMENT)?;
-        // SAFETY: the top is a valid chunk.
-        let top = match self.top.filter(|top| unsafe { top.size() } >= needed) {
+        let chunk = match self.top.filter(|top| top.size() >= needed) {
             Some(top) => top,
             None => self.grow_top(needed)?,
         };
-        // SAFETY: the top has room for the chunk and a new top.
-        unsafe {
-            let new_top = top.offset(size);
-            new_top.set_top(top.size() - size);
-            self.top = Some(new_top);
-            top.set_used(size, true);
-        }
-        Some(top)
+        // SAFETY: at least `ALIGNMENT` bytes are left for the new top.
+        self.top = Some(unsafe { chunk.split(size) });
+        Some(chunk)
     }
 
     /// Gets a new region and returns a top with at least `needed` bytes.
-    fn grow_top(&mut self, needed: usize) -> Option<Chunk> {
+    fn grow_top(&mut self, needed: usize) -> Option<Chunk<Used>> {
         let growth = needed
             .checked_add(ALIGNMENT)?
             .max(MIN_GROWTH)
@@ -178,91 +165,78 @@ impl<G: FnMut(usize) -> Option<NonNull<u8>>> Heap<G> {
         let is_continued = region.addr().get() == self.end;
         self.end = region.addr().get() + growth;
 
-        // SAFETY: the memory from the top's start to the new end is the heap's.
-        unsafe {
-            let top = match self.top.take() {
-                Some(top) if is_continued => top,
-                old_top => {
-                    if let Some(old_top) = old_top {
-                        self.retire_top(old_top);
-                    }
-                    Chunk::first_in(region)
-                }
-            };
-            let room = self.end - top.address();
-            top.set_top(room - room % ALIGNMENT);
-            self.top = Some(top);
-            Some(top)
-        }
+        let start = if let Some(top) = self.top.filter(|_| is_continued) {
+            top.start()
+        } else {
+            self.retire_top();
+            // SAFETY: a region has at least a page.
+            unsafe { first_start_in(region) }
+        };
+        let room = self.end - start.addr().get();
+        // SAFETY: the heap owns the memory up to the new end, and the old top is
+        // gone.
+        let top = unsafe { Chunk::<Used>::new(start, room - room % ALIGNMENT) };
+        self.top = Some(top);
+        Some(top)
     }
 
-    /// Makes the end of a region that others do not continue an ordinary
-    /// chunk. A small chunk in use stays behind it, so that nothing looks for a
-    /// chunk outside the region.
-    ///
-    /// # Safety
-    /// `top` must be the last chunk of a region, and no longer be `self.top`.
-    unsafe fn retire_top(&mut self, top: Chunk) {
-        // SAFETY: both chunks lie within the old top.
-        unsafe {
-            let size = top.size();
-            if size < MIN_CHUNK_SIZE + ALIGNMENT {
-                top.set_used(size, true);
-                return;
-            }
-            let last = top.offset(size - ALIGNMENT);
-            last.set_used(ALIGNMENT, true);
-            top.set_used(size - ALIGNMENT, true);
-            self.release(top);
-        }
+    /// Makes the top an ordinary free chunk, because the next region does not
+    /// continue its own. A small chunk in use stays behind it, so that nothing
+    /// looks for a chunk outside the region.
+    fn retire_top(&mut self) {
+        let is_large_enough = |top: &Chunk<Used>| top.size() >= MIN_CHUNK_SIZE + ALIGNMENT;
+        let Some(top) = self.top.take().filter(is_large_enough) else {
+            return;
+        };
+        // SAFETY: both parts have at least `ALIGNMENT` bytes.
+        let _ = unsafe { top.split(top.size() - ALIGNMENT) };
+        // SAFETY: nobody has been given the top, and a chunk follows it now.
+        unsafe { self.release(top) };
     }
 
     /// Splits off what a chunk has beyond `size` bytes, if that is enough for
     /// another chunk.
     ///
     /// # Safety
-    /// The chunk must be in use and have at least `size` bytes.
-    unsafe fn shrink(&mut self, chunk: Chunk, size: usize) {
-        // SAFETY: both parts lie within the chunk.
-        unsafe {
-            let rest_size = chunk.size() - size;
-            if rest_size < MIN_CHUNK_SIZE {
-                return;
-            }
-            let rest = chunk.offset(size);
-            rest.set_used(rest_size, true);
-            chunk.set_used(size, chunk.is_previous_used());
-            self.release(rest);
+    /// The chunk must have at least `size` bytes, a multiple of `ALIGNMENT`, and
+    /// nothing may use those beyond.
+    unsafe fn shrink(&mut self, chunk: Chunk<Used>, size: usize) {
+        if chunk.size() - size < MIN_CHUNK_SIZE {
+            return;
         }
+        // SAFETY: the rest is large enough for a chunk, as was just checked.
+        let rest = unsafe { chunk.split(size) };
+        // SAFETY: the caller guarantees that nothing uses the rest.
+        unsafe { self.release(rest) };
     }
 
     /// Frees a chunk and merges it with the free ones around it.
     ///
     /// # Safety
-    /// The chunk must be in use, and nothing may use its payload any more.
-    unsafe fn release(&mut self, chunk: Chunk) {
-        // SAFETY: there is a chunk after every chunk in use, and those next to
-        // each other are valid.
-        unsafe {
-            let next = chunk.next();
-            let mut start = chunk;
-            let mut size = chunk.size();
-            if !chunk.is_previous_used() {
-                start = chunk.previous();
-                self.bins.remove(start);
-                size += start.size();
-            }
-            if self.top == Some(next) {
-                start.set_top(size + next.size());
-                self.top = Some(start);
-                return;
-            }
-            if !next.is_used() {
-                self.bins.remove(next);
-                size += next.size();
-            }
-            start.set_free(size);
-            self.bins.insert(start);
+    /// Nothing may use the chunk any more, and it must not be the last one of
+    /// its region.
+    unsafe fn release(&mut self, chunk: Chunk<Used>) {
+        let mut start = chunk.start();
+        let mut size = chunk.size();
+        if let Some(before) = chunk.free_before() {
+            self.bins.remove(before);
+            start = before.start();
+            size += before.size();
         }
+        if let Some(top) = self
+            .top
+            .filter(|top| top.start().addr().get() == chunk.end())
+        {
+            // SAFETY: the chunk, and what is around it, becomes the new top.
+            self.top = Some(unsafe { Chunk::<Used>::new(start, size + top.size()) });
+            return;
+        }
+        // SAFETY: the caller guarantees that another chunk follows.
+        if let Some(after) = unsafe { chunk.next() }.free() {
+            self.bins.remove(after);
+            size += after.size();
+        }
+        // SAFETY: nothing uses the merged chunks, which are in no bin.
+        self.bins.insert(unsafe { Chunk::<Free>::new(start, size) });
     }
 }

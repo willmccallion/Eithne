@@ -11,7 +11,7 @@ static PHYS_OFFSET: AtomicU64 = AtomicU64::new(0);
 
 /// Switch `phys_to_virt` / `virt_to_phys` to use the higher-half offset.
 ///
-/// Must be called immediately after `arch::init_higher_half` loads the new
+/// Must be called immediately after `init_higher_half` loads the new
 /// CR3.  All subsequent allocations and pointer dereferences will use the
 /// direct-map region.
 pub fn set_higher_half_offset(offset: u64) {

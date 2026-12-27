@@ -6,7 +6,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use crate::arch::x86_64::io::{inl, outl};
+use crate::arch::io::{inl, outl};
 use crate::println;
 use crate::sync::{IrqSpinlock, Once};
 

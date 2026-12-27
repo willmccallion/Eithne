@@ -4,8 +4,8 @@ use alloc::string::String;
 
 use kernel_core::signal::SignalState;
 
-use crate::arch::x86_64::gdt::{USER_CS, USER_DS};
-use crate::arch::x86_64::syscall::USER_RFLAGS;
+use crate::arch::gdt::{USER_CS, USER_DS};
+use crate::arch::syscall::USER_RFLAGS;
 use crate::{loader, println};
 
 use super::context::{InterruptFrame, TaskStack};

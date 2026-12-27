@@ -5,8 +5,7 @@ use alloc::vec::Vec;
 use abi::{Errno, Signal};
 use kernel_core::signal::SignalState;
 
-use crate::arch::x86_64::AddressSpace;
-use crate::arch::x86_64::paging::kernel_cr3;
+use crate::arch::paging::{AddressSpace, kernel_cr3};
 use crate::mm::PhysAddr;
 
 use super::fd::FdTable;

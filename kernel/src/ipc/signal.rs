@@ -3,7 +3,7 @@
 use abi::{Signal, SignalSet, WaitStatus};
 use kernel_core::signal::{Delivery, HandlerCall, SignalState};
 
-use crate::arch::x86_64::syscall::{SyscallFrame, USER_RFLAGS};
+use crate::arch::syscall::{SyscallFrame, USER_RFLAGS};
 use crate::mm::user_memory::{FromUser, ToUser, UserPtr};
 use crate::sched::context::resume_frame;
 use crate::sched::{exit_current, with_current_task};

@@ -16,8 +16,8 @@ use core::mem::offset_of;
 
 use kernel_core::buddy::Order;
 
-use crate::arch::x86_64::gdt::KERNEL_CS;
-use crate::arch::x86_64::syscall::SyscallFrame;
+use crate::arch::gdt::KERNEL_CS;
+use crate::arch::syscall::SyscallFrame;
 use crate::ipc::signal::deliver_pending_signal;
 use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
 use crate::mm::frame;

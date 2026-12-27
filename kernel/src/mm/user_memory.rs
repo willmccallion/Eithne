@@ -14,7 +14,7 @@ use abi::{DirEntry, Errno, SignalAction, SignalSet, Stat};
 
 use super::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
 use super::layout::USER_SPACE_END;
-use crate::arch::x86_64::AddressSpace;
+use crate::arch::paging::AddressSpace;
 use crate::sched;
 
 /// Longest text that a program can pass, with the zero that ends it.

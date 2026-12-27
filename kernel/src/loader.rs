@@ -4,8 +4,7 @@ use abi::Errno;
 use kernel_core::addr::pages;
 use kernel_core::elf::{Program, Segment};
 
-use crate::arch::x86_64::AddressSpace;
-use crate::arch::x86_64::paging::{MapError, PagePermissions};
+use crate::arch::paging::{AddressSpace, MapError, PagePermissions};
 use crate::mm::addr::{PAGE_SIZE, VirtAddr};
 use crate::mm::heap_range::HeapRange;
 

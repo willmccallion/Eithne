@@ -10,6 +10,8 @@ use crate::drivers::serial;
 use crate::fs::vfs;
 use crate::ipc::pipe::{self, PipeHandle};
 use crate::mm::user_memory::{UserPtr, UserSlice, write_bytes};
+use crate::process::signal::signal_current;
+use crate::process::with_current_process;
 use crate::sched::TaskId;
 use crate::sched::fd::FdKind;
 use crate::{console, sched};
@@ -27,7 +29,7 @@ fn read_console(buffer: &mut [u8]) -> SyscallResult {
     loop {
         match serial::read(buffer) {
             Input::Typed(length) => return Ok(length),
-            Input::Interrupt => sched::signal_current(Signal::Interrupt)?,
+            Input::Interrupt => signal_current(Signal::Interrupt)?,
             Input::Nothing => wait_for_input()?,
         }
     }
@@ -217,8 +219,8 @@ pub fn sys_readdir(args: &[usize; 6]) -> SyscallResult {
 pub fn sys_getcwd(args: &[usize; 6]) -> SyscallResult {
     let buf_len = args[1];
 
-    let cwd = sched::with_current_task(|task| task.cwd.clone().ok_or(Errno::InvalidArgument))?;
-    let mut text = cwd.into_bytes();
+    let mut text =
+        with_current_process(|process| Ok(process.working_directory.clone()))?.into_bytes();
     text.push(0);
     if buf_len < text.len() {
         return Err(Errno::InvalidArgument);
@@ -236,8 +238,8 @@ pub fn sys_chdir(args: &[usize; 6]) -> SyscallResult {
         return Err(Errno::NotADirectory);
     }
 
-    sched::with_current_task(|task| {
-        task.cwd = Some(path);
+    with_current_process(|process| {
+        process.working_directory = path;
         Ok(0)
     })
 }

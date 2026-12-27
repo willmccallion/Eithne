@@ -12,9 +12,9 @@ use alloc::vec::Vec;
 use abi::{Errno, Syscall, SyscallResult, encode_result};
 
 use crate::arch::trap_frame::TrapFrame;
-use crate::ipc::signal::{deliver_pending_signal, return_from_handler};
 use crate::mm::user_memory::read_c_string;
-use crate::sched;
+use crate::process::signal::{deliver_pending_signal, return_from_handler};
+use crate::process::with_current_process;
 
 /// Run the system call that a program asks for with its registers, and leave
 /// the result in them.
@@ -73,7 +73,7 @@ fn copy_and_resolve_path(address: usize) -> Result<String, Errno> {
     if raw.starts_with('/') {
         return Ok(raw);
     }
-    let cwd = sched::with_current_task(|task| task.cwd.clone().ok_or(Errno::InvalidArgument))?;
+    let cwd = with_current_process(|process| Ok(process.working_directory.clone()))?;
     let mut parts: Vec<&str> = cwd.split('/').filter(|s| !s.is_empty()).collect();
     for component in raw.split('/') {
         match component {

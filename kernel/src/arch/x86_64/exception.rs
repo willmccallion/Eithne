@@ -7,7 +7,8 @@ use abi::Signal;
 
 use super::cpu::halt;
 use super::trap_frame::TrapFrame;
-use crate::{println, sched};
+use crate::println;
+use crate::process::signal::force_signal;
 
 pub const NMI: u8 = 2;
 pub const BREAKPOINT: u8 = 3;
@@ -57,7 +58,7 @@ impl Exception {
 pub fn handle_exception(vector: u8, frame: &TrapFrame) {
     let exception = Exception::from_vector(vector);
     match exception.signal {
-        Some(signal) if frame.is_from_user_mode() => sched::force_signal(signal),
+        Some(signal) if frame.is_from_user_mode() => force_signal(signal),
         _ => halt_with(exception.name, frame),
     }
 }

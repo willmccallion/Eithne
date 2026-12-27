@@ -7,10 +7,10 @@ use abi::{Errno, OpenFlags};
 use kernel_core::arguments::ArgumentBlock;
 
 use super::loader::{self, LoadedProgram};
+use super::with_current_process;
 use crate::arch::paging::load_page_tables;
 use crate::arch::trap_frame::TrapFrame;
 use crate::fs::vfs;
-use crate::sched;
 
 /// Give the current process the program at `path`. Returns the registers that
 /// it starts with. If this fails, the old program can go on.
@@ -28,16 +28,15 @@ pub fn exec(path: &str, arguments: &[Vec<u8>]) -> Result<TrapFrame, Errno> {
     Ok(first_frame)
 }
 
-/// Give the current task the memory of a new program.
+/// Give the current process the memory of a new program.
 fn switch_program(program: LoadedProgram) -> Result<(), Errno> {
-    sched::with_current_task(|task| {
-        // SAFETY: the task owns the tables from here on, and they map the kernel.
+    with_current_process(|process| {
+        // SAFETY: the process owns the tables from here on, and they map the
+        // kernel.
         unsafe { load_page_tables(program.memory.cr3()) };
-        task.aspace = Some(program.memory);
-        task.heap = Some(program.heap);
-        if let Some(signals) = task.signals.as_mut() {
-            signals.forget_handlers();
-        }
+        process.memory = program.memory;
+        process.heap = program.heap;
+        process.signals.forget_handlers();
         Ok(())
     })
 }

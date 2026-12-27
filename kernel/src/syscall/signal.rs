@@ -4,6 +4,7 @@ use abi::{Errno, MaskChange, Signal, SignalAction, SignalResponse, SignalSet, Sy
 
 use crate::mm::layout::USER_SPACE_END;
 use crate::mm::user_memory::UserPtr;
+use crate::process::with_current_process;
 use crate::sched::{self, TaskId};
 
 /// `sys_kill(pid, sig) -> 0`
@@ -31,11 +32,10 @@ pub fn sys_sigaction(args: &[usize; 6]) -> SyscallResult {
         return Err(Errno::BadAddress);
     }
 
-    let old_action = sched::with_current_task(|task| {
-        let signals = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
-        let old_action = signals.action(signal);
+    let old_action = with_current_process(|process| {
+        let old_action = process.signals.action(signal);
         if let Some(new_action) = new_action {
-            signals.set_action(signal, new_action);
+            process.signals.set_action(signal, new_action);
         }
         Ok(old_action)
     })?;
@@ -66,11 +66,10 @@ pub fn sys_sigprocmask(args: &[usize; 6]) -> SyscallResult {
     let user_old = UserPtr::<SignalSet>::optional(args[2]);
 
     let new_mask = user_new.map(UserPtr::read).transpose()?;
-    let old_mask = sched::with_current_task(|task| {
-        let signals = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
-        let old_mask = signals.blocked();
+    let old_mask = with_current_process(|process| {
+        let old_mask = process.signals.blocked();
         if let Some(new_mask) = new_mask {
-            signals.change_blocked(change, new_mask);
+            process.signals.change_blocked(change, new_mask);
         }
         Ok(old_mask)
     })?;

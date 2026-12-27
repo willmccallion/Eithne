@@ -249,7 +249,9 @@ fn kernel_main(
         let phys_addr = bin.ptr.as_ptr() as u64;
         let virt_ptr = mm::addr::phys_to_virt(mm::addr::PhysAddr::new(phys_addr));
         let elf_data = unsafe { slice::from_raw_parts(virt_ptr.as_ptr::<u8>(), bin.len) };
-        let _ = sched::spawn_user_from_elf(elf_data);
+        if let Err(errno) = process::start_first(elf_data) {
+            println!("[init] cannot start {}: {:?}", bin.vfs_path, errno);
+        }
     }
 
     println!("[eithne] initialization complete - entering scheduler loop.");

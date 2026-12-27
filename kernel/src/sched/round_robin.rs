@@ -1,15 +1,12 @@
-extern crate alloc;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use abi::{Errno, Signal};
-use kernel_core::signal::SignalState;
+use abi::{Errno, Signal, WaitStatus};
 
-use crate::arch::paging::{AddressSpace, kernel_cr3, load_page_tables};
+use crate::arch::paging::{kernel_cr3, load_page_tables};
 use crate::arch::syscall::set_syscall_stack;
 
-use super::fd::FdTable;
-use super::process::{Task, TaskId, TaskState};
+use super::task::{Task, TaskId, TaskState};
 
 /// The first process. Children whose parent ends are handed to it.
 const INIT_TASK_ID: TaskId = TaskId(1);
@@ -18,7 +15,7 @@ const INIT_TASK_ID: TaskId = TaskId(1);
 struct Zombie {
     id: TaskId,
     parent: TaskId,
-    status: i32,
+    status: WaitStatus,
 }
 
 pub struct RoundRobinScheduler {
@@ -120,8 +117,7 @@ impl RoundRobinScheduler {
         }
         let page_tables = next
             .as_ref()
-            .and_then(|task| task.aspace.as_ref())
-            .map_or_else(kernel_cr3, AddressSpace::cr3);
+            .map_or_else(kernel_cr3, |task| task.process.memory.cr3());
         // SAFETY: the tables belong to the incoming task, which is alive, or
         // are the kernel's own. Both map the kernel.
         unsafe { load_page_tables(page_tables) };
@@ -145,14 +141,6 @@ impl RoundRobinScheduler {
         } else {
             &mut self.idle_rsp as *mut u64
         }
-    }
-
-    /// Access the current task's file descriptor table mutably.
-    ///
-    /// Returns `None` if there is no current task or it has no fd table
-    /// (kernel threads).
-    pub fn current_fd_table(&mut self) -> Option<&mut FdTable> {
-        self.current.as_mut().and_then(|t| t.fd_table.as_mut())
     }
 
     /// Mark the currently running task as Blocked.
@@ -180,12 +168,12 @@ impl RoundRobinScheduler {
 
     /// Mark the current task as Dead, hand its children to init and leave
     /// `status` for its parent.
-    pub fn end_current(&mut self, status: i32) {
+    pub fn end_current(&mut self, status: WaitStatus) {
         let Some(task) = self.current.as_mut() else {
             return;
         };
         task.state = TaskState::Dead;
-        let (id, parent) = (task.id, task.parent);
+        let (id, parent) = (task.id, task.process.parent);
         self.reparent_children(id, INIT_TASK_ID);
 
         if let Some(parent) = parent {
@@ -211,7 +199,7 @@ impl RoundRobinScheduler {
     ///
     /// If `child_pid` is `u64::MAX`, any zombie child of `parent` is accepted.
     /// Returns `(child_tid, wait_status)` and removes the zombie.
-    fn collect_zombie(&mut self, parent: TaskId, child_pid: u64) -> Option<(TaskId, i32)> {
+    fn collect_zombie(&mut self, parent: TaskId, child_pid: u64) -> Option<(TaskId, WaitStatus)> {
         let pos = self
             .zombies
             .iter()
@@ -220,15 +208,15 @@ impl RoundRobinScheduler {
         Some((z.id, z.status))
     }
 
-    /// Look for an ended child of the current task, as `(child_pid, status)`.
+    /// Look for an ended child of the current task, and how it ended.
     ///
     /// Returns None while the caller has to wait, and an error if it has no
     /// children. `u64::MAX` stands for any child.
-    pub fn poll_child(&mut self, child_pid: u64) -> Option<Result<(u64, i32), Errno>> {
+    pub fn poll_child(&mut self, child_pid: u64) -> Option<Result<(TaskId, WaitStatus), Errno>> {
         let my_id = self.current_id()?;
-        if let Some((child, status)) = self.collect_zombie(my_id, child_pid) {
+        if let Some(child) = self.collect_zombie(my_id, child_pid) {
             self.ended = None;
-            return Some(Ok((child.0, status)));
+            return Some(Ok(child));
         }
         if self.has_children(my_id) {
             None
@@ -243,11 +231,11 @@ impl RoundRobinScheduler {
         if self.zombies.iter().any(|z| z.parent == parent) {
             return true;
         }
-        if self.queue.iter().any(|t| t.parent == Some(parent)) {
+        if self.queue.iter().any(|t| t.process.parent == Some(parent)) {
             return true;
         }
         if let Some(ref cur) = self.current
-            && cur.parent == Some(parent)
+            && cur.process.parent == Some(parent)
         {
             return true;
         }
@@ -257,8 +245,8 @@ impl RoundRobinScheduler {
     /// Reparent all children (alive + zombie) of `old_parent` to `new_parent`.
     fn reparent_children(&mut self, old_parent: TaskId, new_parent: TaskId) {
         for task in &mut self.queue {
-            if task.parent == Some(old_parent) {
-                task.parent = Some(new_parent);
+            if task.process.parent == Some(old_parent) {
+                task.process.parent = Some(new_parent);
             }
         }
         for z in &mut self.zombies {
@@ -284,9 +272,7 @@ impl RoundRobinScheduler {
         let Some(task) = self.find_task_mut(id) else {
             return false;
         };
-        let Some(signals) = task.signals.as_mut() else {
-            return false;
-        };
+        let signals = &mut task.process.signals;
         signals.post(signal);
         if signals.has_deliverable() && task.state == TaskState::Blocked {
             task.state = TaskState::Ready;
@@ -298,8 +284,7 @@ impl RoundRobinScheduler {
     pub fn current_has_signal(&self) -> bool {
         self.current
             .as_ref()
-            .and_then(|task| task.signals.as_ref())
-            .is_some_and(SignalState::has_deliverable)
+            .is_some_and(|task| task.process.signals.has_deliverable())
     }
 
     /// Mutable access to the current task (used by fork/exec).

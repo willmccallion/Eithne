@@ -1,13 +1,13 @@
 //! Delivering signals to user programs.
 
-use abi::{Signal, SignalSet, WaitStatus};
-use kernel_core::signal::{Delivery, HandlerCall, SignalState};
+use abi::{Errno, Signal, SignalSet, WaitStatus};
+use kernel_core::signal::{Delivery, HandlerCall};
 
+use super::{exit, with_current_process};
 use crate::arch::context::resume_frame;
 use crate::arch::trap_frame::TrapFrame;
 use crate::mm::addr::VirtAddr;
 use crate::mm::user_memory::{FromUser, ToUser, UserPtr};
-use crate::sched::{exit_current, with_current_task};
 
 /// What a signal handler finds on its stack.
 ///
@@ -35,12 +35,7 @@ unsafe impl ToUser for SignalFrame {}
 /// The frame is rewritten to run the signal's handler, or the task ends here
 /// if that is the signal's default action.
 pub extern "C" fn deliver_pending_signal(frame: &mut TrapFrame) {
-    let delivery = with_current_task(|task| {
-        Ok(task
-            .signals
-            .as_mut()
-            .and_then(SignalState::take_next_delivery))
-    });
+    let delivery = with_current_process(|process| Ok(process.signals.take_next_delivery()));
     match delivery {
         Ok(Some(Delivery::Terminate(signal))) => end_with(signal),
         Ok(Some(Delivery::Call(call))) => enter_handler(frame, &call),
@@ -87,10 +82,8 @@ pub fn return_from_handler(frame: &mut TrapFrame) -> ! {
     else {
         end_with(Signal::SegmentationFault);
     };
-    let _ = with_current_task(|task| {
-        if let Some(signals) = task.signals.as_mut() {
-            signals.set_blocked(blocked);
-        }
+    let _ = with_current_process(|process| {
+        process.signals.set_blocked(blocked);
         Ok(())
     });
     *frame = registers;
@@ -100,5 +93,26 @@ pub fn return_from_handler(frame: &mut TrapFrame) -> ! {
 }
 
 fn end_with(signal: Signal) -> ! {
-    exit_current(WaitStatus::Signaled(signal).to_raw())
+    exit(WaitStatus::Signaled(signal))
+}
+
+/// Send the current process a signal that it cannot ignore or put off, because
+/// the instruction it is at cannot be completed.
+pub fn force_signal(signal: Signal) {
+    let _ = with_current_process(|process| {
+        process.signals.force(signal);
+        Ok(())
+    });
+}
+
+/// Send a signal to the current process. Returns `Err(Interrupted)` if the
+/// process has to act on it now, which it does when its system call ends.
+pub fn signal_current(signal: Signal) -> Result<(), Errno> {
+    with_current_process(|process| {
+        process.signals.post(signal);
+        if process.signals.has_deliverable() {
+            return Err(Errno::Interrupted);
+        }
+        Ok(())
+    })
 }

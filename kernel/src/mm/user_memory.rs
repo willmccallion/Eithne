@@ -15,7 +15,7 @@ use abi::{DirEntry, Errno, SignalAction, SignalSet, Stat};
 use super::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
 use super::layout::USER_SPACE_END;
 use crate::arch::paging::AddressSpace;
-use crate::sched;
+use crate::process::with_current_process;
 
 /// Longest text that a program can pass, with the zero that ends it.
 const C_STRING_MAX: usize = 4096;
@@ -116,11 +116,8 @@ impl UserSlice {
         self,
         find_page: fn(&AddressSpace, VirtAddr) -> Option<PhysAddr>,
     ) -> Result<*mut u8, Errno> {
-        let page = sched::with_current_task(|task| {
-            task.aspace
-                .as_ref()
-                .and_then(|memory| find_page(memory, self.start))
-                .ok_or(Errno::BadAddress)
+        let page = with_current_process(|process| {
+            find_page(&process.memory, self.start).ok_or(Errno::BadAddress)
         })?;
         Ok(phys_to_virt(page)
             .offset(self.start.offset_in_page() as u64)

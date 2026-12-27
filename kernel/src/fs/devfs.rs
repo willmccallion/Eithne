@@ -1,33 +1,78 @@
 //! Devices as files.
 
-use alloc::vec;
 use alloc::vec::Vec;
+use core::iter::once;
 
 use abi::{DirEntry, Errno, FileType, Stat};
+use kernel_core::block_device::BlockDevice;
 use kernel_core::file_system::{FileSystem, NodeId, NodeKind};
 
 use crate::console;
+use crate::drivers::virtio;
 
 const ROOT: NodeId = NodeId(0);
-const CONSOLE: NodeId = NodeId(1);
-const CONSOLE_NAME: &str = "console";
 
 /// A directory with a file for each device, which programs cannot change.
 pub struct DevFs;
 
-const fn require_directory(node: NodeId) -> Result<(), Errno> {
-    match node {
-        ROOT => Ok(()),
-        CONSOLE => Err(Errno::NotADirectory),
-        _ => Err(Errno::NotFound),
+struct DeviceFile {
+    node: NodeId,
+    name: &'static str,
+    device: Device,
+}
+
+#[derive(Clone, Copy)]
+enum Device {
+    Console,
+    Disk(&'static dyn BlockDevice),
+}
+
+impl Device {
+    const fn file_type(self) -> FileType {
+        match self {
+            Self::Console => FileType::CharDevice,
+            Self::Disk(_) => FileType::BlockDevice,
+        }
+    }
+
+    fn size(self) -> u64 {
+        match self {
+            Self::Console => 0,
+            Self::Disk(disk) => disk.size(),
+        }
     }
 }
 
-const fn require_device(node: NodeId) -> Result<(), Errno> {
-    match node {
-        ROOT => Err(Errno::IsADirectory),
-        CONSOLE => Ok(()),
-        _ => Err(Errno::NotFound),
+/// The devices that this machine has.
+fn device_files() -> impl Iterator<Item = DeviceFile> {
+    let console = DeviceFile {
+        node: NodeId(1),
+        name: "console",
+        device: Device::Console,
+    };
+    let disk = virtio::disk().map(|disk| DeviceFile {
+        node: NodeId(2),
+        name: "disk",
+        device: Device::Disk(disk),
+    });
+    once(console).chain(disk)
+}
+
+fn find_device(node: NodeId) -> Result<Device, Errno> {
+    if node == ROOT {
+        return Err(Errno::IsADirectory);
+    }
+    device_files()
+        .find(|file| file.node == node)
+        .map(|file| file.device)
+        .ok_or(Errno::NotFound)
+}
+
+fn require_directory(node: NodeId) -> Result<(), Errno> {
+    match find_device(node) {
+        Err(Errno::IsADirectory) => Ok(()),
+        Err(errno) => Err(errno),
+        Ok(_) => Err(Errno::NotADirectory),
     }
 }
 
@@ -38,41 +83,48 @@ impl FileSystem for DevFs {
 
     fn lookup(&self, directory: NodeId, name: &str) -> Result<NodeId, Errno> {
         require_directory(directory)?;
-        if name == CONSOLE_NAME {
-            Ok(CONSOLE)
-        } else {
-            Err(Errno::NotFound)
-        }
+        device_files()
+            .find(|file| file.name == name)
+            .map(|file| file.node)
+            .ok_or(Errno::NotFound)
     }
 
     fn stat(&self, node: NodeId) -> Result<Stat, Errno> {
-        let file_type = match node {
-            ROOT => FileType::Directory,
-            CONSOLE => FileType::CharDevice,
-            _ => return Err(Errno::NotFound),
-        };
-        Ok(Stat::new(node.0, 0, file_type))
+        if node == ROOT {
+            return Ok(Stat::new(node.0, 0, FileType::Directory));
+        }
+        let device = find_device(node)?;
+        Ok(Stat::new(node.0, device.size(), device.file_type()))
     }
 
     fn read_directory(&self, directory: NodeId) -> Result<Vec<DirEntry>, Errno> {
         require_directory(directory)?;
-        let console = DirEntry::new(CONSOLE.0, FileType::CharDevice, CONSOLE_NAME);
-        Ok(vec![console.ok_or(Errno::NameTooLong)?])
+        device_files()
+            .map(|file| DirEntry::new(file.node.0, file.device.file_type(), file.name))
+            .map(|entry| entry.ok_or(Errno::NameTooLong))
+            .collect()
     }
 
-    fn read_at(&self, node: NodeId, _offset: u64, target: &mut [u8]) -> Result<usize, Errno> {
-        require_device(node)?;
-        console::read(target)
+    fn read_at(&self, node: NodeId, offset: u64, target: &mut [u8]) -> Result<usize, Errno> {
+        match find_device(node)? {
+            Device::Console => console::read(target),
+            Device::Disk(disk) => disk.read_at(offset, target),
+        }
     }
 
-    fn write_at(&self, node: NodeId, _offset: u64, source: &[u8]) -> Result<usize, Errno> {
-        require_device(node)?;
-        console::write(source);
-        Ok(source.len())
+    fn write_at(&self, node: NodeId, offset: u64, source: &[u8]) -> Result<usize, Errno> {
+        match find_device(node)? {
+            Device::Console => {
+                console::write(source);
+                Ok(source.len())
+            }
+            Device::Disk(disk) => disk.write_at(offset, source),
+        }
     }
 
+    /// Devices keep what they store.
     fn truncate(&self, node: NodeId) -> Result<(), Errno> {
-        require_device(node)
+        find_device(node).map(drop)
     }
 
     fn create(&self, _directory: NodeId, _name: &str, _kind: NodeKind) -> Result<NodeId, Errno> {

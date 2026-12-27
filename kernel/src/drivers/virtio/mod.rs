@@ -3,7 +3,7 @@
 mod blk;
 mod transport;
 
-pub use blk::init;
+pub use blk::{disk, init};
 
 /// Why a device cannot be used.
 #[derive(Debug)]

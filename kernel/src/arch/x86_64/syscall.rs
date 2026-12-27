@@ -8,26 +8,12 @@
 //!   RDI, RSI, RDX, R10, R8, R9 = arguments 1-6
 //!   RAX = return value (negative errno on error)
 
-use alloc::vec;
-use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 
-use abi::{Errno, OpenFlags, Syscall, SyscallResult, encode_result};
-use kernel_core::arguments::{ArgumentBlock, space_for};
-use kernel_core::signal::SignalState;
-
 use super::gdt::{KERNEL_CS, SYSRET_SELECTOR_BASE, USER_CS, USER_DS, set_rsp0};
-use super::paging::load_page_tables;
-use super::trap_frame::{TrapFrame, pop_registers, push_registers};
-use crate::fs::vfs;
-use crate::ipc::signal::{deliver_pending_signal, return_from_handler};
-use crate::loader::{self, LoadedProgram};
-use crate::mm::user_memory::{UserPtr, read_c_string};
-use crate::sched::fd::FdTable;
-use crate::sched::process::{Task, TaskState};
-use crate::sched::stack::TaskStack;
-use crate::syscall::dispatch::{copy_and_resolve_path, dispatch};
-use crate::{println, sched};
+use super::trap_frame::{pop_registers, push_registers};
+use crate::println;
+use crate::syscall::dispatch;
 
 // MSR addresses
 const MSR_STAR: u32 = 0xC000_0081;
@@ -166,7 +152,7 @@ global_asm!(
     "sysretq",
     USER_DS    = const USER_DS,
     USER_CS    = const USER_CS,
-    dispatch   = sym syscall_dispatch,
+    dispatch   = sym dispatch,
     KSTACK_TOP = sym SYSCALL_KSTACK_TOP,
     USER_RSP   = sym SYSCALL_USER_RSP,
 );
@@ -201,158 +187,4 @@ pub fn set_syscall_stack(rsp_top: u64) {
         SYSCALL_KSTACK_TOP = rsp_top;
     }
     set_rsp0(rsp_top);
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn syscall_dispatch(frame: &mut TrapFrame) {
-    let result = match Syscall::from_number(frame.rax as usize) {
-        None => Err(Errno::InvalidSyscall),
-        Some(Syscall::Fork) => fork(frame),
-        Some(Syscall::Execve) => exec(frame),
-        Some(Syscall::SigReturn) => return_from_handler(frame),
-        Some(call) => dispatch(call, &frame.arguments()),
-    };
-    frame.rax = encode_result(result) as u64;
-    deliver_pending_signal(frame);
-}
-
-fn fork(parent_frame: &TrapFrame) -> SyscallResult {
-    // This comes first because it can fail, and copied files need closing.
-    let child_stack = TaskStack::allocate().ok_or(Errno::NoMemory)?;
-
-    // Gather info from the current (parent) task under the scheduler lock.
-    let result = sched::with_scheduler(|guard| {
-        let Some(cur) = guard.current_task_mut() else {
-            return Err(Errno::NoMemory);
-        };
-
-        let parent_id = cur.id;
-
-        // Clone address space.
-        let aspace = match cur.aspace.as_ref() {
-            Some(a) => match a.duplicate() {
-                Ok(child) => child,
-                Err(_) => return Err(Errno::NoMemory),
-            },
-            None => return Err(Errno::InvalidArgument),
-        };
-
-        // Clone FD table.
-        let fdt = match cur.fd_table.as_ref() {
-            Some(f) => f.clone_table(),
-            None => FdTable::new_with_stdio(),
-        };
-
-        // Clone signal state (inherit dispositions and blocked mask, clear pending).
-        let sig_state = cur.signals.as_ref().map(SignalState::for_child);
-
-        let child_cwd = cur.cwd.clone();
-
-        Ok((parent_id, aspace, fdt, sig_state, child_cwd, cur.heap))
-    });
-
-    let (parent_id, child_aspace, child_fdt, child_signals, child_cwd, child_heap) = match result {
-        Some(Ok(v)) => v,
-        Some(Err(errno)) => return Err(errno),
-        None => return Err(Errno::NoMemory),
-    };
-
-    let child_rsp = child_stack.place_frame(TrapFrame {
-        rax: 0, // what fork returns in the child
-        ..*parent_frame
-    });
-
-    // Build child Task and add to scheduler.
-    let Some(child_id) = sched::alloc_id() else {
-        return Err(Errno::NoMemory);
-    };
-
-    let child_task = Task {
-        id: child_id,
-        state: TaskState::Ready,
-        saved_rsp: child_rsp,
-        stack: child_stack,
-        name: "forked",
-        aspace: Some(child_aspace),
-        fd_table: Some(child_fdt),
-        parent: Some(parent_id),
-        signals: child_signals,
-        cwd: child_cwd,
-        heap: child_heap,
-    };
-
-    sched::add_task(child_task);
-
-    Ok(child_id.0 as usize)
-}
-
-/// How much of a program's stack its arguments can take up.
-const ARGUMENTS_MAX: usize = loader::STACK_SIZE / 2;
-
-/// Copy the texts that an array of pointers in the program's memory leads to.
-/// The array ends with a null pointer; without an array, there are no texts.
-fn copy_arguments(array: usize) -> Result<Vec<Vec<u8>>, Errno> {
-    let mut arguments = Vec::new();
-    let Some(pointers) = UserPtr::<usize>::optional(array) else {
-        return Ok(arguments);
-    };
-    let mut space = 0;
-    loop {
-        let text = pointers.nth(arguments.len()).read()?;
-        if text == 0 {
-            return Ok(arguments);
-        }
-        let argument = read_c_string(text).map_err(|errno| match errno {
-            Errno::NameTooLong => Errno::ArgumentsTooLong,
-            other => other,
-        })?;
-        space += space_for(&argument);
-        if space > ARGUMENTS_MAX {
-            return Err(Errno::ArgumentsTooLong);
-        }
-        arguments.push(argument);
-    }
-}
-
-/// Replace the running program. If this fails, that program goes on.
-fn exec(frame: &mut TrapFrame) -> SyscallResult {
-    let path = copy_and_resolve_path(frame.rdi as usize)?;
-    let arguments = copy_arguments(frame.rsi as usize)?;
-    let mut program = loader::load(&read_file(&path)?)?;
-    let block = ArgumentBlock::new(&arguments, program.stack_top);
-    program.memory.write(block.start, &block.bytes)?;
-
-    let first_frame = TrapFrame {
-        rdi: arguments.len() as u64,
-        rsi: block.start.as_u64(),
-        ..TrapFrame::user(program.entry_point, block.start)
-    };
-    switch_program(program)?;
-    *frame = first_frame;
-    Ok(0)
-}
-
-/// Give the current task the memory of a new program.
-fn switch_program(program: LoadedProgram) -> Result<(), Errno> {
-    sched::with_current_task(|task| {
-        // SAFETY: the task owns the tables from here on, and they map the kernel.
-        unsafe { load_page_tables(program.memory.cr3()) };
-        task.aspace = Some(program.memory);
-        task.heap = Some(program.heap);
-        if let Some(signals) = task.signals.as_mut() {
-            signals.forget_handlers();
-        }
-        Ok(())
-    })
-}
-
-/// The contents of the file at `path`.
-fn read_file(path: &str) -> Result<Vec<u8>, Errno> {
-    let size = vfs::stat(path)?.size as usize;
-    let mut contents = vec![0; size];
-    let file = vfs::open(path, OpenFlags::READ_ONLY)?;
-    let outcome = vfs::read(file, &mut contents);
-    vfs::close(file)?;
-    contents.truncate(outcome?);
-    Ok(contents)
 }

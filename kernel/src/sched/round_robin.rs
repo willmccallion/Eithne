@@ -33,7 +33,8 @@ pub struct RoundRobinScheduler {
     /// Dead tasks awaiting waitpid from their parent.
     zombies: Vec<Zombie>,
     /// The task that ended last. The CPU uses its stack and page tables until
-    /// the switch away from it, so it is freed at the switch after that.
+    /// the switch away from it, so a later task frees it: at the next switch,
+    /// or before that when its parent collects a child.
     ended: Option<Task>,
 }
 
@@ -203,6 +204,7 @@ impl RoundRobinScheduler {
     pub fn poll_child(&mut self, child_pid: u64) -> Option<Result<(u64, i32), Errno>> {
         let my_id = self.current_id()?;
         if let Some((child, status)) = self.collect_zombie(my_id, child_pid) {
+            self.ended = None;
             return Some(Ok((child.0, status)));
         }
         if self.has_children(my_id) {

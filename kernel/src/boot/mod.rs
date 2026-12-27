@@ -23,6 +23,7 @@ use crate::drivers::pci::PciAddress;
 use crate::drivers::{fb, pci, virtio};
 use crate::mm::addr::PhysAddr;
 use crate::mm::frame;
+use crate::sched::stack::TaskStack;
 use crate::{fs, println, process, sched};
 
 use error::BootError;
@@ -55,17 +56,27 @@ struct Running;
 
 #[entry]
 fn main() -> Status {
-    let Err(error) = start();
+    let Err(error) = take_over();
+    give_up(&error)
+}
+
+fn give_up(error: &BootError) -> ! {
     println!("[boot] cannot {error}");
     halt()
 }
 
-fn start() -> Result<Infallible, BootError> {
-    Machine::new()?
-        .leave_firmware()?
-        .map_devices()?
-        .start_devices()
-        .run_first_program()
+/// What runs on the stack of the firmware.
+fn take_over() -> Result<Infallible, BootError> {
+    let machine = Machine::new()?.leave_firmware()?;
+    let stack = TaskStack::allocate()
+        .ok_or(Errno::NoMemory)
+        .map_err(|errno| BootError::Kernel("get a stack", errno))?;
+    stack.call(start, machine)
+}
+
+fn start(machine: Machine<OwnMemory>) -> ! {
+    let Err(error) = machine.start();
+    give_up(&error)
 }
 
 impl Machine<Firmware> {
@@ -97,6 +108,10 @@ impl Machine<Firmware> {
 }
 
 impl Machine<OwnMemory> {
+    fn start(self) -> Result<Infallible, BootError> {
+        self.map_devices()?.start_devices().run_first_program()
+    }
+
     /// The firmware may have put the memory of devices behind all other.
     fn map_devices(self) -> Result<Machine<DevicesMapped>, BootError> {
         let devices = pci::scan();

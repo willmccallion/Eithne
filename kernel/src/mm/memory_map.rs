@@ -11,7 +11,7 @@ use crate::arch::paging::INITIAL_MAP_END;
 const LOW_MEMORY_END: PhysAddr = PhysAddr::new(1 << 20);
 
 /// Where the kernel can use memory.
-const MANAGEABLE: MemoryRegion = MemoryRegion::between(LOW_MEMORY_END, INITIAL_MAP_END);
+pub const MANAGEABLE: MemoryRegion = MemoryRegion::between(LOW_MEMORY_END, INITIAL_MAP_END);
 
 /// A region with all the memory that the kernel can use.
 pub fn managed_region(map: &impl MemoryMap) -> MemoryRegion {

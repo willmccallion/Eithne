@@ -6,7 +6,7 @@ use uefi::mem::memory_map::MemoryMap;
 
 use super::addr::{MemoryRegion, PAGE_SIZE, PhysAddr, phys_to_virt};
 use super::layout::DIRECT_MAP_START;
-use super::memory_map::{free_regions, managed_region};
+use super::memory_map::{MANAGEABLE, free_regions, managed_region};
 use crate::sync::{IrqSpinlock, Once};
 
 static FRAME_ALLOCATOR: Once<IrqSpinlock<BuddyAllocator>> = Once::new();
@@ -24,15 +24,16 @@ pub unsafe fn init(map: &impl MemoryMap) -> Result<(), Errno> {
     Ok(())
 }
 
-/// Hand out the memory in `region` too from here on.
+/// Hand out the memory in `region` too from here on, except for any part that
+/// the kernel does not manage.
 ///
 /// # Safety
-/// The region must be manageable memory that the allocator does not have yet,
-/// and nothing may use it any more.
+/// The region must be in the firmware's map. The allocator must not have it
+/// yet, and nothing may use it any more.
 pub unsafe fn add(region: MemoryRegion) {
     if let Some(allocator) = FRAME_ALLOCATOR.get() {
         // SAFETY: the caller guarantees the same.
-        unsafe { allocator.lock().add(region) };
+        unsafe { allocator.lock().add(region.overlap(&MANAGEABLE)) };
     }
 }
 

@@ -13,6 +13,8 @@ pub const CASES: &[Case] = cases![
     smallest_program_runs,
     text_is_not_a_program,
     malformed_programs_are_refused,
+    many_arguments_arrive,
+    too_many_arguments_are_refused,
 ];
 
 const PROGRAM_PATH: &str = "/tmp/program";
@@ -135,4 +137,32 @@ fn malformed_programs_are_refused() -> Result<(), Failure> {
         expect_refusal()?;
     }
     Ok(())
+}
+
+fn many_arguments_arrive() -> Result<(), Failure> {
+    const COUNT: usize = 200;
+    let mut argv = [c"argument".as_ptr().cast(); COUNT + 1];
+    argv[COUNT] = ptr::null();
+    ProgramFile::new().save()?;
+    let status = run(PROGRAM_PATH, argv.as_ptr())?;
+    expect(
+        status == WaitStatus::Exited(COUNT as u8),
+        "the program counts every argument",
+    )
+}
+
+/// These are longer than a program's whole stack.
+fn too_many_arguments_are_refused() -> Result<(), Failure> {
+    let mut text = [b'x'; 4000];
+    text[3999] = 0;
+    let mut argv = [text.as_ptr(); 33];
+    argv[32] = ptr::null();
+    ProgramFile::new().save()?;
+    expect(
+        failed_with(
+            sys_exec(PROGRAM_PATH, argv.as_ptr()),
+            Errno::ArgumentsTooLong,
+        ),
+        "exec reports that the arguments are too long",
+    )
 }

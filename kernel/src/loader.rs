@@ -18,7 +18,7 @@ pub struct LoadedProgram {
 }
 
 /// Size of a program's stack.
-const STACK_SIZE: usize = 64 * 1024;
+pub const STACK_SIZE: usize = 64 * 1024;
 /// The first address after the stack, counted like the others here from the
 /// start of the program's memory.
 const STACK_TOP: u64 = 0x7FFF_0000;

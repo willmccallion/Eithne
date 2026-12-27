@@ -12,4 +12,5 @@ pub mod arguments;
 pub mod buddy;
 pub mod elf;
 pub mod input;
+pub mod ring_buffer;
 pub mod signal;

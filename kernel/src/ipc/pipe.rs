@@ -9,6 +9,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 
 use abi::{Errno, Signal};
+use kernel_core::ring_buffer::RingBuffer;
 
 use crate::println;
 use crate::process::signal::signal_current;
@@ -36,13 +37,7 @@ pub struct PipeHandle {
 const PIPE_BUF_SIZE: usize = 4096;
 
 struct PipeInner {
-    buf: [u8; PIPE_BUF_SIZE],
-    /// Next position to read from.
-    read_pos: usize,
-    /// Next position to write to.
-    write_pos: usize,
-    /// Number of bytes currently in the buffer.
-    count: usize,
+    unread: RingBuffer<PIPE_BUF_SIZE>,
     /// Number of open read-end handles.
     readers: usize,
     /// Number of open write-end handles.
@@ -52,36 +47,10 @@ struct PipeInner {
 impl PipeInner {
     const fn new() -> Self {
         Self {
-            buf: [0u8; PIPE_BUF_SIZE],
-            read_pos: 0,
-            write_pos: 0,
-            count: 0,
+            unread: RingBuffer::new(),
             readers: 1,
             writers: 1,
         }
-    }
-
-    /// Copy up to `dst.len()` bytes out of the ring buffer.
-    fn read_into(&mut self, dst: &mut [u8]) -> usize {
-        let n = dst.len().min(self.count);
-        for byte in &mut dst[..n] {
-            *byte = self.buf[self.read_pos];
-            self.read_pos = (self.read_pos + 1) % PIPE_BUF_SIZE;
-        }
-        self.count -= n;
-        n
-    }
-
-    /// Copy up to `src.len()` bytes into the ring buffer.
-    fn write_from(&mut self, src: &[u8]) -> usize {
-        let space = PIPE_BUF_SIZE - self.count;
-        let n = src.len().min(space);
-        for &byte in &src[..n] {
-            self.buf[self.write_pos] = byte;
-            self.write_pos = (self.write_pos + 1) % PIPE_BUF_SIZE;
-        }
-        self.count += n;
-        n
     }
 }
 
@@ -136,10 +105,10 @@ pub fn pipe_read(id: PipeId, buf: &mut [u8]) -> Result<usize, Errno> {
 fn poll_read(id: PipeId, buf: &mut [u8]) -> Result<Option<usize>, Errno> {
     let mut table = PIPES.get().ok_or(Errno::Io)?.lock();
     let pipe = table.pipes.get_mut(&id.0).ok_or(Errno::InvalidArgument)?;
-    if pipe.count == 0 && pipe.writers > 0 {
+    if pipe.unread.is_empty() && pipe.writers > 0 {
         return Ok(None);
     }
-    Ok(Some(pipe.read_into(buf)))
+    Ok(Some(pipe.unread.read(buf)))
 }
 
 /// Write to a pipe. Blocks if the buffer is full and readers still exist.
@@ -168,7 +137,7 @@ fn poll_write(id: PipeId, buf: &[u8]) -> Result<Option<usize>, Errno> {
         let _ = signal_current(Signal::BrokenPipe);
         return Err(Errno::BrokenPipe);
     }
-    let length = pipe.write_from(buf);
+    let length = pipe.unread.write(buf);
     Ok((length > 0).then_some(length))
 }
 

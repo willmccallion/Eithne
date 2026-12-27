@@ -1,0 +1,13 @@
+[package]
+name = "abi"
+version = "0.1.0"
+edition = "2024"
+description = "eithne system call interface shared by the kernel and user programs"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/willmccallion/eithne"
+readme = "../README.md"
+keywords = ["kernel", "syscall", "os"]
+categories = ["os", "no-std"]
+
+[lints]
+workspace = true

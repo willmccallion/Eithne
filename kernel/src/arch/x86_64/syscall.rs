@@ -12,7 +12,11 @@ extern crate alloc;
 
 use core::arch::global_asm;
 
+use abi::{Errno, OpenFlags, Syscall, SyscallResult, encode_result};
+
 use super::gdt::{KERNEL_CS, SYSRET_SELECTOR_BASE, USER_CS, USER_DS};
+use crate::ipc::signal::{deliver_pending_signal, do_sigreturn};
+use crate::syscall::dispatch::{copy_path_from_user, dispatch};
 
 // MSR addresses
 const MSR_STAR: u32 = 0xC000_0081;
@@ -243,86 +247,34 @@ pub struct SyscallFrame {
     pub ss: u64,
 }
 
-const EPERM: u64 = 1;
-const ENOENT: u64 = 2;
-const EINTR: u64 = 4;
-const EIO: u64 = 5;
-const ECHILD: u64 = 10;
-const EAGAIN: u64 = 11;
-const ENOMEM: u64 = 12;
-const EEXIST: u64 = 17;
-const ENOTDIR: u64 = 20;
-const EISDIR: u64 = 21;
-const EINVAL: u64 = 22;
-const ENOSYS: u64 = 38;
-const EPIPE: u64 = 32;
-const ENOEXEC: u64 = 8;
-
-const fn syscall_error_to_errno(e: crate::syscall::traits::SyscallError) -> u64 {
-    use crate::syscall::traits::SyscallError;
-    match e {
-        SyscallError::InvalidSyscall => ENOSYS,
-        SyscallError::InvalidArgument => EINVAL,
-        SyscallError::PermissionDenied => EPERM,
-        SyscallError::NotFound => ENOENT,
-        SyscallError::IoError => EIO,
-        SyscallError::NoMemory => ENOMEM,
-        SyscallError::WouldBlock => EAGAIN,
-        SyscallError::AlreadyExists => EEXIST,
-        SyscallError::IsADirectory => EISDIR,
-        SyscallError::NotADirectory => ENOTDIR,
-        SyscallError::NoChildren => ECHILD,
-        SyscallError::BrokenPipe => EPIPE,
-        SyscallError::Interrupted => EINTR,
+impl SyscallFrame {
+    const fn arguments(&self) -> [usize; 6] {
+        [
+            self.rdi as usize,
+            self.rsi as usize,
+            self.rdx as usize,
+            self.r10 as usize,
+            self.r8 as usize,
+            self.r9 as usize,
+        ]
     }
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn syscall_dispatch(frame: &mut SyscallFrame) {
-    use crate::syscall::table::{SYS_EXECVE, SYS_FORK, SYS_SIGRETURN};
-
-    let num = frame.rax as usize;
-
-    // These syscalls need direct access to the frame — handle before generic dispatch.
-    match num {
-        SYS_FORK => {
-            frame.rax = do_fork(frame);
-            crate::ipc::signal::deliver_pending_signal(frame);
+    let result = match Syscall::from_number(frame.rax as usize) {
+        None => Err(Errno::InvalidSyscall),
+        Some(Syscall::Fork) => fork(frame),
+        Some(Syscall::Execve) => exec(frame),
+        Some(Syscall::SigReturn) => {
+            // This restores every register, so RAX must not be overwritten.
+            do_sigreturn(frame);
             return;
         }
-        SYS_EXECVE => {
-            do_exec(frame);
-            // After exec, signal delivery will happen on next return.
-            return;
-        }
-        SYS_SIGRETURN => {
-            crate::ipc::signal::do_sigreturn(frame);
-            // do_sigreturn restores the full frame (including RAX), so
-            // we must NOT overwrite RAX. It also calls deliver_pending_signal
-            // internally after restoring the signal mask.
-            return;
-        }
-        _ => {}
-    }
-
-    let args = [
-        frame.rdi as usize,
-        frame.rsi as usize,
-        frame.rdx as usize,
-        frame.r10 as usize,
-        frame.r8 as usize,
-        frame.r9 as usize,
-    ];
-
-    let result = crate::syscall::dispatch::dispatch(num, &args);
-
-    frame.rax = match result {
-        Ok(val) => val as u64,
-        Err(e) => syscall_error_to_errno(e).wrapping_neg(),
+        Some(call) => dispatch(call, &frame.arguments()),
     };
-
-    // Check for pending signals before returning to user space.
-    crate::ipc::signal::deliver_pending_signal(frame);
+    frame.rax = encode_result(result) as u64;
+    deliver_pending_signal(frame);
 }
 
 /// RFLAGS with interrupts enabled + reserved bit 1.
@@ -330,7 +282,7 @@ const USER_RFLAGS: u64 = 0x202;
 /// Pseudo-vector number for user tasks created via fork (not a real IRQ).
 const USER_TASK_VECTOR: u64 = 0xFD;
 
-fn do_fork(parent_frame: &SyscallFrame) -> u64 {
+fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
     use crate::mm::addr::phys_to_virt;
     use crate::mm::frame;
     use crate::mm::page::PAGE_SIZE;
@@ -340,7 +292,7 @@ fn do_fork(parent_frame: &SyscallFrame) -> u64 {
     // Gather info from the current (parent) task under the scheduler lock.
     let result = crate::sched::with_scheduler(|guard| {
         let Some(cur) = guard.current_task_mut() else {
-            return Err(ENOMEM);
+            return Err(Errno::NoMemory);
         };
 
         let parent_id = cur.id;
@@ -349,9 +301,9 @@ fn do_fork(parent_frame: &SyscallFrame) -> u64 {
         let aspace = match cur.aspace.as_ref() {
             Some(a) => match a.clone_user_pages() {
                 Ok(child) => child,
-                Err(_) => return Err(ENOMEM),
+                Err(_) => return Err(Errno::NoMemory),
             },
-            None => return Err(EINVAL),
+            None => return Err(Errno::InvalidArgument),
         };
 
         // Clone FD table.
@@ -378,15 +330,15 @@ fn do_fork(parent_frame: &SyscallFrame) -> u64 {
 
     let (parent_id, child_aspace, child_fdt, child_signals, child_cwd, child_brk) = match result {
         Some(Ok(v)) => v,
-        Some(Err(e)) => return e.wrapping_neg(),
-        None => return ENOMEM.wrapping_neg(),
+        Some(Err(errno)) => return Err(errno),
+        None => return Err(Errno::NoMemory),
     };
 
     // Allocate child kernel stack.
     let kernel_stack_pages = TaskStack::STACK_PAGES;
     let Some(kstack_phys) = frame::alloc_pages(crate::mm::page::pages_to_order(kernel_stack_pages))
     else {
-        return ENOMEM.wrapping_neg();
+        return Err(Errno::NoMemory);
     };
     let kstack_base = phys_to_virt(kstack_phys);
     let kstack_top = kstack_base.offset((kernel_stack_pages * PAGE_SIZE) as u64);
@@ -424,7 +376,7 @@ fn do_fork(parent_frame: &SyscallFrame) -> u64 {
 
     // Build child Task and add to scheduler.
     let Some(child_id) = crate::sched::alloc_id() else {
-        return ENOMEM.wrapping_neg();
+        return Err(Errno::NoMemory);
     };
 
     let child_task = Task {
@@ -445,8 +397,7 @@ fn do_fork(parent_frame: &SyscallFrame) -> u64 {
 
     crate::sched::add_task(child_task);
 
-    // Parent gets the child's PID.
-    child_id.0
+    Ok(child_id.0 as usize)
 }
 
 /// Maximum number of arguments passed to exec.
@@ -458,7 +409,7 @@ const ARG_LEN_MAX: usize = 4096;
 ///
 /// Each entry is a pointer to a NUL-terminated C string. The array itself
 /// is terminated by a NULL pointer. Returns an empty Vec if `argv_ptr` is 0.
-fn copy_argv_from_user(argv_ptr: usize) -> Result<alloc::vec::Vec<alloc::string::String>, u64> {
+fn copy_argv_from_user(argv_ptr: usize) -> Result<alloc::vec::Vec<alloc::string::String>, Errno> {
     use alloc::string::String;
     use alloc::vec::Vec;
 
@@ -470,7 +421,7 @@ fn copy_argv_from_user(argv_ptr: usize) -> Result<alloc::vec::Vec<alloc::string:
     }
 
     if argv_ptr >= KERNEL_SPACE {
-        return Err(EINVAL);
+        return Err(Errno::InvalidArgument);
     }
 
     let mut args = Vec::new();
@@ -479,7 +430,7 @@ fn copy_argv_from_user(argv_ptr: usize) -> Result<alloc::vec::Vec<alloc::string:
     for i in 0..ARGV_MAX {
         let entry_addr = argv_ptr + i * core::mem::size_of::<usize>();
         if entry_addr >= KERNEL_SPACE {
-            return Err(EINVAL);
+            return Err(Errno::InvalidArgument);
         }
         let str_ptr = unsafe { *((array as usize + i * 8) as *const usize) };
         if str_ptr == 0 {
@@ -488,11 +439,11 @@ fn copy_argv_from_user(argv_ptr: usize) -> Result<alloc::vec::Vec<alloc::string:
         match crate::syscall::dispatch::copy_path_from_user(str_ptr) {
             Ok(s) => {
                 if s.len() > ARG_LEN_MAX {
-                    return Err(EINVAL);
+                    return Err(Errno::InvalidArgument);
                 }
                 args.push(s);
             }
-            Err(_) => return Err(EINVAL),
+            Err(_) => return Err(Errno::InvalidArgument),
         }
     }
 
@@ -551,83 +502,50 @@ fn marshal_argv_on_stack(stack_top: u64, args: &[alloc::string::String]) -> (u64
     (sp, argc, argv_ptr)
 }
 
-fn do_exec(frame: &mut SyscallFrame) {
+fn exec(frame: &mut SyscallFrame) -> SyscallResult {
     use crate::elf::loader;
     use crate::elf::parser::Elf64Info;
-    use crate::fs::traits::OpenFlags;
 
     let path_ptr = frame.rdi as usize;
     let argv_ptr = frame.rsi as usize;
 
-    // Copy path from user space (old address space still active).
-    let Ok(path) = crate::syscall::dispatch::copy_path_from_user(path_ptr) else {
-        frame.rax = EINVAL.wrapping_neg();
-        return;
-    };
+    // The old address space is still active, so its strings are readable.
+    let path = copy_path_from_user(path_ptr)?;
+    let argv = copy_argv_from_user(argv_ptr)?;
 
-    // Copy argv from user space (old address space still active).
-    let argv = match copy_argv_from_user(argv_ptr) {
-        Ok(a) => a,
-        Err(e) => {
-            frame.rax = e.wrapping_neg();
-            return;
-        }
-    };
-
-    // Read the entire file from VFS.
-    let Ok(file_data) = read_file_from_vfs(path.as_str()) else {
-        frame.rax = ENOENT.wrapping_neg();
-        return;
-    };
-
-    // Parse ELF.
-    let Ok(elf) = Elf64Info::parse(file_data.as_slice()) else {
-        frame.rax = ENOEXEC.wrapping_neg();
-        return;
-    };
-
-    // Load into new address space.
-    let Ok(loaded) = loader::load_elf(&elf) else {
-        frame.rax = ENOMEM.wrapping_neg();
-        return;
-    };
+    let file_data = read_file_from_vfs(path.as_str())?;
+    let elf = Elf64Info::parse(file_data.as_slice()).map_err(|_| Errno::NotExecutable)?;
+    let loaded = loader::load_elf(&elf).map_err(|_| Errno::NoMemory)?;
 
     // Close close-on-exec FDs and swap address space.
     // Extract cloexec FdKinds under the scheduler lock, then close them
     // outside to avoid lock ordering issues (pipe_close may wake tasks).
-    let cloexec_fds = {
-        let result = crate::sched::with_current_task(|task| {
-            let fds = if let Some(ref mut fdt) = task.fd_table {
-                fdt.close_cloexec()
-            } else {
-                alloc::vec::Vec::new()
-            };
-
-            // Replace address space (old one is dropped, freeing pages).
-            task.aspace = Some(loaded.aspace);
-
-            // Set the new program break.
-            task.brk = loaded.brk;
-
-            // POSIX exec: reset caught signals to SIG_DFL, clear pending.
-            // SIG_IGN dispositions are preserved across exec.
-            if let Some(ref mut sig) = task.signals {
-                for action in &mut sig.actions {
-                    if let crate::ipc::signal::SigAction::Handler(_) = *action {
-                        *action = crate::ipc::signal::SigAction::Default;
-                    }
-                }
-                sig.pending = 0;
-            }
-
-            Ok(fds)
-        });
-        let Ok(fds) = result else {
-            frame.rax = ENOMEM.wrapping_neg();
-            return;
+    let cloexec_fds = crate::sched::with_current_task(|task| {
+        let fds = if let Some(ref mut fdt) = task.fd_table {
+            fdt.close_cloexec()
+        } else {
+            alloc::vec::Vec::new()
         };
-        fds
-    };
+
+        // Replace address space (old one is dropped, freeing pages).
+        task.aspace = Some(loaded.aspace);
+
+        // Set the new program break.
+        task.brk = loaded.brk;
+
+        // POSIX exec: reset caught signals to SIG_DFL, clear pending.
+        // SIG_IGN dispositions are preserved across exec.
+        if let Some(ref mut sig) = task.signals {
+            for action in &mut sig.actions {
+                if let crate::ipc::signal::SigAction::Handler(_) = *action {
+                    *action = crate::ipc::signal::SigAction::Default;
+                }
+            }
+            sig.pending = 0;
+        }
+
+        Ok(fds)
+    })?;
     // Scheduler lock dropped — safe to close pipes/VFS handles.
     for kind in cloexec_fds {
         match kind {
@@ -676,22 +594,12 @@ fn do_exec(frame: &mut SyscallFrame) {
     frame.r13 = 0;
     frame.r14 = 0;
     frame.r15 = 0;
+    Ok(0)
 }
 
 /// Read an entire file into a Vec<u8> via the VFS.
-fn read_file_from_vfs(path: &str) -> Result<alloc::vec::Vec<u8>, crate::fs::traits::FsError> {
-    use crate::fs::traits::OpenFlags;
-
-    let handle = crate::fs::vfs::open(
-        path,
-        OpenFlags {
-            read: true,
-            write: false,
-            create: false,
-            truncate: false,
-            append: false,
-        },
-    )?;
+fn read_file_from_vfs(path: &str) -> Result<alloc::vec::Vec<u8>, Errno> {
+    let handle = crate::fs::vfs::open(path, OpenFlags::READ_ONLY)?;
 
     // Get file size via stat.
     let stat = crate::fs::vfs::stat(path)?;

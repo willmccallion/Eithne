@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::fs::traits::FileHandle;
 use crate::ipc::pipe::{PipeEnd, PipeHandle};
-use crate::syscall::traits::SyscallError;
+use abi::Errno;
 
 const MAX_FDS: usize = 256;
 
@@ -49,17 +49,17 @@ impl FdTable {
     }
 
     /// Allocate the first available fd slot and store a VFS handle.
-    pub fn alloc_fd(&mut self, handle: FileHandle) -> Result<usize, SyscallError> {
+    pub fn alloc_fd(&mut self, handle: FileHandle) -> Result<usize, Errno> {
         self.alloc_fd_kind(FdKind::Vfs(handle))
     }
 
     /// Allocate the first available fd slot and store a pipe handle.
-    pub fn alloc_fd_pipe(&mut self, handle: PipeHandle) -> Result<usize, SyscallError> {
+    pub fn alloc_fd_pipe(&mut self, handle: PipeHandle) -> Result<usize, Errno> {
         self.alloc_fd_kind(FdKind::Pipe(handle))
     }
 
     /// Internal: allocate first free fd >= 3.
-    fn alloc_fd_kind(&mut self, kind: FdKind) -> Result<usize, SyscallError> {
+    fn alloc_fd_kind(&mut self, kind: FdKind) -> Result<usize, Errno> {
         // Look for the first None slot at index >= 3 (skip stdio).
         for (i, slot) in self.entries.iter_mut().enumerate() {
             if i < 3 {
@@ -77,7 +77,7 @@ impl FdTable {
         // No free slot — extend if under the limit.
         let new_fd = self.entries.len();
         if new_fd >= MAX_FDS {
-            return Err(SyscallError::NoMemory);
+            return Err(Errno::NoMemory);
         }
         self.entries.push(Some(FdEntry {
             kind,
@@ -87,15 +87,15 @@ impl FdTable {
     }
 
     /// Get the VFS handle for an open fd (only for VFS fds).
-    pub fn get(&self, fd: usize) -> Result<FileHandle, SyscallError> {
+    pub fn get(&self, fd: usize) -> Result<FileHandle, Errno> {
         let entry = self
             .entries
             .get(fd)
             .and_then(Option::as_ref)
-            .ok_or(SyscallError::InvalidArgument)?;
+            .ok_or(Errno::InvalidArgument)?;
         match &entry.kind {
             FdKind::Vfs(h) => Ok(*h),
-            FdKind::Pipe(_) => Err(SyscallError::InvalidArgument),
+            FdKind::Pipe(_) => Err(Errno::InvalidArgument),
         }
     }
 
@@ -105,12 +105,12 @@ impl FdTable {
     /// - `Ok(Some(kind))` if the slot is occupied
     /// - `Ok(None)` if the slot is empty and fd <= 2 (default stdio)
     /// - `Err(InvalidArgument)` if the slot is empty and fd > 2 (not open)
-    pub fn get_kind(&self, fd: usize) -> Result<Option<FdKind>, SyscallError> {
+    pub fn get_kind(&self, fd: usize) -> Result<Option<FdKind>, Errno> {
         if fd >= self.entries.len() {
             if fd <= 2 {
                 return Ok(None);
             }
-            return Err(SyscallError::InvalidArgument);
+            return Err(Errno::InvalidArgument);
         }
         match &self.entries[fd] {
             Some(entry) => Ok(Some(entry.kind.clone())),
@@ -118,7 +118,7 @@ impl FdTable {
                 if fd <= 2 {
                     Ok(None) // stdio default
                 } else {
-                    Err(SyscallError::InvalidArgument) // closed fd
+                    Err(Errno::InvalidArgument) // closed fd
                 }
             }
         }
@@ -126,12 +126,9 @@ impl FdTable {
 
     /// Close an fd, returning its kind so the caller can close the
     /// underlying resource (VFS handle or pipe) outside the scheduler lock.
-    pub fn close(&mut self, fd: usize) -> Result<FdKind, SyscallError> {
-        let slot = self
-            .entries
-            .get_mut(fd)
-            .ok_or(SyscallError::InvalidArgument)?;
-        let entry = slot.take().ok_or(SyscallError::InvalidArgument)?;
+    pub fn close(&mut self, fd: usize) -> Result<FdKind, Errno> {
+        let slot = self.entries.get_mut(fd).ok_or(Errno::InvalidArgument)?;
+        let entry = slot.take().ok_or(Errno::InvalidArgument)?;
         Ok(entry.kind)
     }
 

@@ -9,5 +9,8 @@ readme = "../../README.md"
 keywords = ["kernel", "syscall", "os"]
 categories = ["os", "no-std"]
 
+[dependencies]
+abi = { path = "../../abi" }
+
 [lints]
 workspace = true

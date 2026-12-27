@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "abi",
     "kernel",
     "user/libsys",
     "user/shell",
@@ -10,6 +11,22 @@ members = [
     "user/bin/rm",
     "user/bin/stat",
     "user/bin/write",
+]
+# The members that build and test on the host. The rest need a bare target,
+# which the Makefile passes.
+default-members = ["abi"]
+
+[workspace.metadata.p]
+exclude = [
+    "eithne",
+    "libsys",
+    "shell",
+    "cat",
+    "ls",
+    "mkdir",
+    "rm",
+    "stat",
+    "write",
 ]
 
 [workspace.lints.rust]

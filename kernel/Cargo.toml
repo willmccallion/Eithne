@@ -10,6 +10,7 @@ keywords = ["kernel", "uefi", "os"]
 categories = ["os", "no-std"]
 
 [dependencies]
+abi = { path = "../abi" }
 uefi = "0.34"
 
 [lints]

@@ -19,6 +19,7 @@ mod syscall;
 
 use core::ptr::NonNull;
 
+use abi::OpenFlags;
 use uefi::boot::{self, MemoryType};
 use uefi::prelude::*;
 use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
@@ -294,8 +295,6 @@ fn kernel_main(
 
 /// Store all ESP-loaded binaries into the VFS.
 fn store_esp_binaries_in_vfs(bins: &EspBinaries) {
-    use fs::traits::OpenFlags;
-
     // Create standard Unix directory hierarchy.
     for dir in ["/bin", "/dev", "/etc", "/home", "/tmp", "/var"] {
         if let Err(e) = fs::vfs::mkdir(dir) {
@@ -312,13 +311,7 @@ fn store_esp_binaries_in_vfs(bins: &EspBinaries) {
 
         let handle = match fs::vfs::open(
             bin.vfs_path,
-            OpenFlags {
-                read: false,
-                write: true,
-                create: true,
-                truncate: true,
-                append: false,
-            },
+            OpenFlags::WRITE_ONLY | OpenFlags::CREATE | OpenFlags::TRUNCATE,
         ) {
             Ok(h) => h,
             Err(e) => {

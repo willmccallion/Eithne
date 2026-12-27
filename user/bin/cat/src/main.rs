@@ -3,9 +3,10 @@
 #![no_std]
 #![no_main]
 
+use libsys::OpenFlags;
 use libsys::io::{STDIN, STDOUT, print, print_bytes, print_error};
 use libsys::path::bytes_to_str;
-use libsys::syscall::{O_RDONLY, sys_close, sys_exit, sys_open, sys_read, sys_write};
+use libsys::syscall::{sys_close, sys_exit, sys_open, sys_read, sys_write};
 
 /// Extract the argument at `index` from the argv array.
 const unsafe fn get_arg(argv: *const *const u8, index: usize) -> Option<&'static [u8]> {
@@ -38,7 +39,7 @@ fn cat_stdin() {
 fn cat_file(path: &[u8]) {
     let path_str = bytes_to_str(path);
 
-    let fd = sys_open(path_str, O_RDONLY);
+    let fd = sys_open(path_str, OpenFlags::READ_ONLY);
     if fd < 0 {
         print("cat: ");
         print_bytes(path);

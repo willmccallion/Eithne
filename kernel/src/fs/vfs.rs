@@ -12,10 +12,12 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use abi::{DirEntry, Errno, OpenFlags, Stat};
+
 use crate::sync::{IrqSpinlock, Once};
 
 use super::ramfs::RamFs;
-use super::traits::{DirEntry, File, FileHandle, FileStat, FileSystem, FsError, OpenFlags};
+use super::traits::{FileHandle, FileSystem};
 
 struct MountPoint {
     path: String,
@@ -41,9 +43,9 @@ impl VfsInner {
     fn resolve_mount<'a>(
         &'a self,
         path: &'a str,
-    ) -> Result<(usize, &'a (dyn FileSystem + Send + Sync), &'a str), FsError> {
+    ) -> Result<(usize, &'a (dyn FileSystem + Send + Sync), &'a str), Errno> {
         if !path.starts_with('/') {
-            return Err(FsError::InvalidPath);
+            return Err(Errno::InvalidArgument);
         }
         let mut best: Option<(usize, &MountPoint)> = None;
         for (idx, mount) in self.mounts.iter().enumerate() {
@@ -65,7 +67,7 @@ impl VfsInner {
             }
         }
         let Some((idx, mount)) = best else {
-            return Err(FsError::NotFound);
+            return Err(Errno::NotFound);
         };
         let relative = if mount.path == "/" {
             path
@@ -101,7 +103,7 @@ impl Vfs {
         });
     }
 
-    fn open(&self, path: &str, flags: OpenFlags) -> Result<FileHandle, FsError> {
+    fn open(&self, path: &str, flags: OpenFlags) -> Result<FileHandle, Errno> {
         let mut inner = self.inner.lock();
         let (mount_idx, fs, rel_path) = inner.resolve_mount(path)?;
         let fs_handle = fs.open(rel_path, flags)?;
@@ -118,30 +120,27 @@ impl Vfs {
         Ok(FileHandle(vfs_handle))
     }
 
-    fn read(&self, handle: FileHandle, buf: &mut [u8]) -> Result<usize, FsError> {
+    fn read(&self, handle: FileHandle, buf: &mut [u8]) -> Result<usize, Errno> {
         let inner = self.inner.lock();
-        let entry = inner.open_files.get(&handle.0).ok_or(FsError::NotFound)?;
+        let entry = inner.open_files.get(&handle.0).ok_or(Errno::NotFound)?;
         inner.mounts[entry.mount_idx].fs.read(entry.fs_handle, buf)
     }
 
-    fn write(&self, handle: FileHandle, buf: &[u8]) -> Result<usize, FsError> {
+    fn write(&self, handle: FileHandle, buf: &[u8]) -> Result<usize, Errno> {
         let inner = self.inner.lock();
-        let entry = inner.open_files.get(&handle.0).ok_or(FsError::NotFound)?;
+        let entry = inner.open_files.get(&handle.0).ok_or(Errno::NotFound)?;
         inner.mounts[entry.mount_idx].fs.write(entry.fs_handle, buf)
     }
 
-    fn close(&self, handle: FileHandle) -> Result<(), FsError> {
+    fn close(&self, handle: FileHandle) -> Result<(), Errno> {
         let mut inner = self.inner.lock();
-        let entry = inner
-            .open_files
-            .remove(&handle.0)
-            .ok_or(FsError::NotFound)?;
+        let entry = inner.open_files.remove(&handle.0).ok_or(Errno::NotFound)?;
         inner.mounts[entry.mount_idx].fs.close(entry.fs_handle)
     }
 
-    fn dup(&self, handle: FileHandle) -> Result<FileHandle, FsError> {
+    fn dup(&self, handle: FileHandle) -> Result<FileHandle, Errno> {
         let mut inner = self.inner.lock();
-        let entry = inner.open_files.get(&handle.0).ok_or(FsError::NotFound)?;
+        let entry = inner.open_files.get(&handle.0).ok_or(Errno::NotFound)?;
         let mount_idx = entry.mount_idx;
         let new_fs_handle = inner.mounts[mount_idx].fs.dup(entry.fs_handle)?;
 
@@ -157,25 +156,25 @@ impl Vfs {
         Ok(FileHandle(new_vfs_handle))
     }
 
-    fn stat(&self, path: &str) -> Result<FileStat, FsError> {
+    fn stat(&self, path: &str) -> Result<Stat, Errno> {
         let inner = self.inner.lock();
         let (_idx, fs, rel_path) = inner.resolve_mount(path)?;
         fs.stat(rel_path)
     }
 
-    fn readdir(&self, path: &str) -> Result<Vec<DirEntry>, FsError> {
+    fn readdir(&self, path: &str) -> Result<Vec<DirEntry>, Errno> {
         let inner = self.inner.lock();
         let (_idx, fs, rel_path) = inner.resolve_mount(path)?;
         fs.readdir(rel_path)
     }
 
-    fn mkdir(&self, path: &str) -> Result<(), FsError> {
+    fn mkdir(&self, path: &str) -> Result<(), Errno> {
         let inner = self.inner.lock();
         let (_idx, fs, rel_path) = inner.resolve_mount(path)?;
         fs.mkdir(rel_path)
     }
 
-    fn unlink(&self, path: &str) -> Result<(), FsError> {
+    fn unlink(&self, path: &str) -> Result<(), Errno> {
         let inner = self.inner.lock();
         let (_idx, fs, rel_path) = inner.resolve_mount(path)?;
         fs.unlink(rel_path)
@@ -193,38 +192,38 @@ pub fn init() {
     });
 }
 
-pub fn open(path: &str, flags: OpenFlags) -> Result<FileHandle, FsError> {
-    VFS.get().ok_or(FsError::IoError)?.open(path, flags)
+pub fn open(path: &str, flags: OpenFlags) -> Result<FileHandle, Errno> {
+    VFS.get().ok_or(Errno::Io)?.open(path, flags)
 }
 
-pub fn read(handle: FileHandle, buf: &mut [u8]) -> Result<usize, FsError> {
-    VFS.get().ok_or(FsError::IoError)?.read(handle, buf)
+pub fn read(handle: FileHandle, buf: &mut [u8]) -> Result<usize, Errno> {
+    VFS.get().ok_or(Errno::Io)?.read(handle, buf)
 }
 
-pub fn write(handle: FileHandle, buf: &[u8]) -> Result<usize, FsError> {
-    VFS.get().ok_or(FsError::IoError)?.write(handle, buf)
+pub fn write(handle: FileHandle, buf: &[u8]) -> Result<usize, Errno> {
+    VFS.get().ok_or(Errno::Io)?.write(handle, buf)
 }
 
-pub fn close(handle: FileHandle) -> Result<(), FsError> {
-    VFS.get().ok_or(FsError::IoError)?.close(handle)
+pub fn close(handle: FileHandle) -> Result<(), Errno> {
+    VFS.get().ok_or(Errno::Io)?.close(handle)
 }
 
-pub fn dup(handle: FileHandle) -> Result<FileHandle, FsError> {
-    VFS.get().ok_or(FsError::IoError)?.dup(handle)
+pub fn dup(handle: FileHandle) -> Result<FileHandle, Errno> {
+    VFS.get().ok_or(Errno::Io)?.dup(handle)
 }
 
-pub fn stat(path: &str) -> Result<FileStat, FsError> {
-    VFS.get().ok_or(FsError::IoError)?.stat(path)
+pub fn stat(path: &str) -> Result<Stat, Errno> {
+    VFS.get().ok_or(Errno::Io)?.stat(path)
 }
 
-pub fn readdir(path: &str) -> Result<Vec<DirEntry>, FsError> {
-    VFS.get().ok_or(FsError::IoError)?.readdir(path)
+pub fn readdir(path: &str) -> Result<Vec<DirEntry>, Errno> {
+    VFS.get().ok_or(Errno::Io)?.readdir(path)
 }
 
-pub fn mkdir(path: &str) -> Result<(), FsError> {
-    VFS.get().ok_or(FsError::IoError)?.mkdir(path)
+pub fn mkdir(path: &str) -> Result<(), Errno> {
+    VFS.get().ok_or(Errno::Io)?.mkdir(path)
 }
 
-pub fn unlink(path: &str) -> Result<(), FsError> {
-    VFS.get().ok_or(FsError::IoError)?.unlink(path)
+pub fn unlink(path: &str) -> Result<(), Errno> {
+    VFS.get().ok_or(Errno::Io)?.unlink(path)
 }

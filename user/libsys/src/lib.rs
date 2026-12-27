@@ -14,6 +14,8 @@ pub mod syscall;
 
 mod heap;
 
+pub use abi::{DirEntry, Errno, FileType, OpenFlags, Signal, Stat, WaitStatus, decode_result};
+
 // Provide _start entry point and panic handler for all user binaries.
 // Each binary must define:
 //   #[unsafe(no_mangle)]

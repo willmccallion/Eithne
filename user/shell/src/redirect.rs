@@ -1,8 +1,7 @@
+use libsys::OpenFlags;
 use libsys::io::{LINE_MAX, STDIN, STDOUT, print_error};
 use libsys::path::{bytes_to_str, resolve_path};
-use libsys::syscall::{
-    O_APPEND, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, sys_close, sys_dup2, sys_open,
-};
+use libsys::syscall::{sys_close, sys_dup2, sys_open};
 
 /// Parsed redirection targets for a single command.
 pub struct Redirects {
@@ -108,7 +107,7 @@ pub fn apply_redirects(redir: &Redirects, cwd: &[u8]) -> bool {
     if redir.has_stdin() {
         let (resolved, rlen) = resolve_path(cwd, &redir.stdin_file[..redir.stdin_len]);
         let path = bytes_to_str(&resolved[..rlen]);
-        let fd = sys_open(path, O_RDONLY);
+        let fd = sys_open(path, OpenFlags::READ_ONLY);
         if fd < 0 {
             print_error("redirect: open <", fd);
             return false;
@@ -121,9 +120,9 @@ pub fn apply_redirects(redir: &Redirects, cwd: &[u8]) -> bool {
         let (resolved, rlen) = resolve_path(cwd, &redir.stdout_file[..redir.stdout_len]);
         let path = bytes_to_str(&resolved[..rlen]);
         let flags = if redir.stdout_append {
-            O_WRONLY | O_CREAT | O_APPEND
+            OpenFlags::WRITE_ONLY | OpenFlags::CREATE | OpenFlags::APPEND
         } else {
-            O_WRONLY | O_CREAT | O_TRUNC
+            OpenFlags::WRITE_ONLY | OpenFlags::CREATE | OpenFlags::TRUNCATE
         };
         let fd = sys_open(path, flags);
         if fd < 0 {

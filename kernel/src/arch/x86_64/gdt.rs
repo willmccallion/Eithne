@@ -11,11 +11,15 @@ use crate::mm;
 /// Segment selectors (byte offsets into the GDT).
 pub const KERNEL_CS: u16 = 0x08;
 pub const KERNEL_DS: u16 = 0x10;
-pub const _USER_CS: u16 = 0x18 | 3; // RPL=3
-pub const _USER_DS: u16 = 0x20 | 3; // RPL=3
+/// User data sits below user code because SYSRET loads SS from
+/// `SYSRET_SELECTOR_BASE + 8` and CS from `SYSRET_SELECTOR_BASE + 16`.
+pub const USER_DS: u16 = 0x18 | 3;
+pub const USER_CS: u16 = 0x20 | 3;
+pub const SYSRET_SELECTOR_BASE: u16 = USER_DS - 8;
+const _: () = assert!(USER_CS == SYSRET_SELECTOR_BASE + 16);
 const TSS_SEL: u16 = 5 * 8; // 0x28 (TSS occupies entries 5 and 6)
 
-/// null(1) + kernel_cs(1) + kernel_ds(1) + user_cs(1) + user_ds(1) + tss(2) = 7
+/// null(1) + kernel_cs(1) + kernel_ds(1) + user_ds(1) + user_cs(1) + tss(2) = 7
 const GDT_ENTRY_COUNT: usize = 7;
 
 /// IST stack size: 2 pages (8 KiB) each.
@@ -163,8 +167,8 @@ pub fn init() {
     entries[0] = GdtEntry::null().0;
     entries[1] = GdtEntry::kernel_code().0;
     entries[2] = GdtEntry::kernel_data().0;
-    entries[3] = GdtEntry::user_code().0;
-    entries[4] = GdtEntry::user_data().0;
+    entries[3] = GdtEntry::user_data().0;
+    entries[4] = GdtEntry::user_code().0;
     let (tss_low, tss_high) = tss_descriptor(tss);
     entries[5] = tss_low;
     entries[6] = tss_high;

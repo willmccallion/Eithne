@@ -12,6 +12,8 @@ extern crate alloc;
 
 use core::arch::global_asm;
 
+use super::gdt::{KERNEL_CS, SYSRET_SELECTOR_BASE, USER_CS, USER_DS};
+
 // MSR addresses
 const MSR_STAR: u32 = 0xC000_0081;
 const MSR_LSTAR: u32 = 0xC000_0082;
@@ -71,15 +73,7 @@ pub fn init() {
         // STAR layout (bits):
         //   [63:48] SYSRET CS/SS base  → user CS = this + 16, user SS = this + 8
         //   [47:32] SYSCALL CS/SS base → kernel CS = this, kernel SS = this + 8
-        //
-        // We use:
-        //   kernel CS = 0x08, kernel SS = 0x10
-        //   user CS   = 0x18|3, user SS = 0x20|3
-        //
-        // STAR[47:32] = 0x0008  → SYSCALL uses CS=0x08, SS=0x10
-        // STAR[63:48] = 0x0010  → SYSRET uses  CS=0x18|3, SS=0x20|3
-        //   (hardware adds 8 to get SS and ORs 3 for SYSRET)
-        let star: u64 = (0x0010u64 << 48) | (0x0008u64 << 32);
+        let star = (u64::from(SYSRET_SELECTOR_BASE) << 48) | (u64::from(KERNEL_CS) << 32);
         wrmsr(MSR_STAR, star);
 
         // LSTAR = address of our syscall entry stub.
@@ -127,10 +121,10 @@ global_asm!(
     // Build a syscall frame on the kernel stack:
     //   [ss, user_rsp, rflags, cs, rip] — mirrors iretq frame layout
     //   then error_code + vector slots, then all GPRs
-    "push 0x23",     // user SS (0x20 | 3)
+    "push {USER_DS}",
     "push qword ptr [rip + {USER_RSP}]", // user RSP
     "push r11",      // user RFLAGS (saved by CPU)
-    "push 0x1b",     // user CS (0x18 | 3)
+    "push {USER_CS}",
     "push rcx",      // user RIP (saved by CPU)
     "push 0",        // error_code slot
     "push 0xfe",     // vector = 0xFE (syscall pseudo-vector)
@@ -182,6 +176,8 @@ global_asm!(
     "pop rsp",    // restore user RSP
     // SYSRET to 64-bit user code (REX.W prefix).
     "sysretq",
+    USER_DS    = const USER_DS,
+    USER_CS    = const USER_CS,
     dispatch   = sym syscall_dispatch,
     KSTACK_TOP = sym SYSCALL_KSTACK_TOP,
     USER_RSP   = sym SYSCALL_USER_RSP,
@@ -329,9 +325,6 @@ extern "C" fn syscall_dispatch(frame: &mut SyscallFrame) {
     crate::ipc::signal::deliver_pending_signal(frame);
 }
 
-/// User-mode segment selectors (must match gdt.rs).
-const USER_CS: u64 = 0x18 | 3;
-const USER_DS: u64 = 0x20 | 3;
 /// RFLAGS with interrupts enabled + reserved bit 1.
 const USER_RFLAGS: u64 = 0x202;
 /// Pseudo-vector number for user tasks created via fork (not a real IRQ).
@@ -422,10 +415,10 @@ fn do_fork(parent_frame: &SyscallFrame) -> u64 {
             vector: USER_TASK_VECTOR,
             error_code: 0,
             rip: parent_frame.rip,
-            cs: USER_CS,
+            cs: USER_CS.into(),
             rflags: USER_RFLAGS,
             rsp: parent_frame.rsp,
-            ss: USER_DS,
+            ss: USER_DS.into(),
         });
     }
 
@@ -665,8 +658,8 @@ fn do_exec(frame: &mut SyscallFrame) {
     frame.rip = loaded.entry_point;
     frame.rsp = new_rsp;
     frame.rflags = USER_RFLAGS;
-    frame.cs = USER_CS;
-    frame.ss = USER_DS;
+    frame.cs = USER_CS.into();
+    frame.ss = USER_DS.into();
     frame.rax = 0;
     // Clear all GPRs for a clean environment.
     frame.rbx = 0;

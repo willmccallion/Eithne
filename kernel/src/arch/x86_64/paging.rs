@@ -282,26 +282,41 @@ impl KernelAddressSpace {
                             continue;
                         }
 
-                        let vaddr = vaddr_from_indices(i4, i3, i2, i1);
-                        let src_phys = e1.phys_addr();
-                        let page_flags = pte_to_page_flags(e1);
-
-                        // Allocate a new frame and copy the page contents.
-                        let dst_phys =
-                            frame::alloc_frame().ok_or(MapError::FrameAllocationFailed)?;
+                        let vaddr = VirtAddr::new(vaddr_from_indices(i4, i3, i2, i1));
+                        let copy = child.map_zeroed_page(vaddr, pte_to_page_flags(e1))?;
                         unsafe {
-                            let src = phys_to_virt(src_phys).as_ptr::<u8>();
-                            let dst = phys_to_virt(dst_phys).as_mut_ptr::<u8>();
+                            let src = phys_to_virt(e1.phys_addr()).as_ptr::<u8>();
+                            let dst = phys_to_virt(copy).as_mut_ptr::<u8>();
                             core::ptr::copy_nonoverlapping(src, dst, PAGE_SIZE);
                         }
-
-                        child.map(VirtAddr::new(vaddr), dst_phys, page_flags)?;
                     }
                 }
             }
         }
 
         Ok(child)
+    }
+
+    /// Map a new page of zeroes at `virt` and return the frame behind it.
+    pub fn map_zeroed_page(
+        &mut self,
+        virt: VirtAddr,
+        page_flags: PageFlags,
+    ) -> Result<PhysAddr, MapError> {
+        let page = frame::alloc_frame().ok_or(MapError::FrameAllocationFailed)?;
+        // SAFETY: the frame was just allocated, and all of memory is mapped.
+        unsafe {
+            phys_to_virt(page)
+                .as_mut_ptr::<u8>()
+                .write_bytes(0, PAGE_SIZE);
+        }
+
+        if let Err(error) = self.map(virt, page, page_flags) {
+            // SAFETY: the frame came from `alloc_frame` and was not mapped.
+            unsafe { frame::dealloc_frame(page) };
+            return Err(error);
+        }
+        Ok(page)
     }
 
     #[allow(clippy::mut_from_ref)] // Physical memory backing is mutable; &self only borrows the CR3 value
@@ -314,6 +329,45 @@ impl KernelAddressSpace {
         let virt = phys_to_virt(self.cr3);
         unsafe { &*(virt.as_ptr::<PageTable>()) }
     }
+}
+
+impl Drop for KernelAddressSpace {
+    /// Free the top-level table and everything in the slots that the kernel's
+    /// own table leaves empty, which is where user memory goes.
+    fn drop(&mut self) {
+        // SAFETY: the kernel's table stays in place for good.
+        let kernel_pml4 = unsafe { &*(phys_to_virt(kernel_cr3()).as_ptr::<PageTable>()) };
+        for (entry, kernel_entry) in self.pml4_ref().entries.iter().zip(&kernel_pml4.entries) {
+            if entry.is_present() && !kernel_entry.is_present() {
+                // SAFETY: only this address space maps the slot. The scheduler
+                // and exec load other tables before they drop one.
+                unsafe { free_mapped(*entry, TABLE_LEVELS_BELOW_PML4) };
+            }
+        }
+        // SAFETY: as above, and `new` allocated the table.
+        unsafe { frame::dealloc_frame(self.cr3) };
+    }
+}
+
+/// PDPT, PD and PT.
+const TABLE_LEVELS_BELOW_PML4: usize = 3;
+
+/// Free the frame that `entry` points at. If that is a table, with
+/// `table_levels` counting it and those below, free what it maps first.
+///
+/// # Safety
+/// The frames must belong to one address space that is no longer in use.
+unsafe fn free_mapped(entry: PageTableEntry, table_levels: usize) {
+    if let Some(levels_below) = table_levels.checked_sub(1) {
+        // SAFETY: the entry points at a table.
+        let table = unsafe { table_from_entry(entry) };
+        for child in table.entries.iter().filter(|child| child.is_present()) {
+            // SAFETY: the caller hands over everything below the entry.
+            unsafe { free_mapped(*child, levels_below) };
+        }
+    }
+    // SAFETY: tables and user pages all come from `alloc_frame`.
+    unsafe { frame::dealloc_frame(entry.phys_addr()) };
 }
 
 /// Ensure an intermediate page table entry is present and (if `want_user`

@@ -656,29 +656,12 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
         // Growing: allocate and map new pages.
         let mut addr = cur_brk;
         while addr < new_brk {
-            let frame = crate::mm::frame::alloc_frame().ok_or(Errno::NoMemory)?;
-
-            // Zero the frame.
-            unsafe {
-                let dst = crate::mm::addr::phys_to_virt(frame).as_mut_ptr::<u8>();
-                core::ptr::write_bytes(dst, 0, PAGE_SIZE);
-            }
-
-            // Map into the current task's address space.
-            let result = crate::sched::with_current_task(|task| {
+            let _ = crate::sched::with_current_task(|task| {
                 let aspace = task.aspace.as_mut().ok_or(Errno::InvalidArgument)?;
                 aspace
-                    .map(VirtAddr::new(addr), frame, PageFlags::USER_RW)
-                    .map_err(|_| Errno::NoMemory)?;
-                Ok(())
-            });
-
-            if let Err(e) = result {
-                // SAFETY: the frame was allocated above and never mapped.
-                unsafe { crate::mm::frame::dealloc_frame(frame) };
-                return Err(e);
-            }
-
+                    .map_zeroed_page(VirtAddr::new(addr), PageFlags::USER_RW)
+                    .map_err(|_| Errno::NoMemory)
+            })?;
             addr += PAGE_SIZE as u64;
         }
 

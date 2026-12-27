@@ -3,7 +3,7 @@
 use core::hint::black_box;
 use core::ptr;
 
-use libsys::file::sys_stat;
+use libsys::file::{sys_close, sys_pipe, sys_read, sys_stat};
 use libsys::memory::{grow, shrink};
 use libsys::process::{spawn, sys_exec, sys_waitpid};
 use libsys::{Errno, WaitStatus};
@@ -19,6 +19,7 @@ pub const CASES: &[Case] = cases![
     exec_passes_arguments,
     exec_of_a_missing_file_fails,
     ended_processes_give_their_memory_back,
+    many_processes_wait_at_once,
     memory_is_free_once_wait_returns,
     waiting_without_children_fails,
     preemption_after_a_system_call_is_survived,
@@ -29,6 +30,9 @@ const LONG_LOOP: u64 = 400_000_000;
 
 /// Together these need far more memory than the boot tests' machine has.
 const MANY_PROCESSES: usize = 50;
+
+/// More processes than that machine could hold if each had a whole stack.
+const WAITING_PROCESSES: usize = 200;
 
 /// Less memory than any process needs.
 const SMALL_GROWTH: usize = 8 * 4096;
@@ -92,6 +96,22 @@ fn exec_of_a_missing_file_fails() -> Result<(), Failure> {
 fn ended_processes_give_their_memory_back() -> Result<(), Failure> {
     for _ in 0..MANY_PROCESSES {
         run_write_program()?;
+    }
+    Ok(())
+}
+
+fn many_processes_wait_at_once() -> Result<(), Failure> {
+    let pipe = sys_pipe()?;
+    for _ in 0..WAITING_PROCESSES {
+        let _ = spawn(|| {
+            let _ = sys_close(pipe.writer);
+            u8::from(sys_read(pipe.reader, &mut [0; 1]) != Ok(0))
+        })?;
+    }
+    sys_close(pipe.writer)?;
+    for _ in 0..WAITING_PROCESSES {
+        let (_, status) = sys_waitpid(None)?;
+        expect(status == WaitStatus::Exited(0), "each reads the end")?;
     }
     Ok(())
 }

@@ -161,11 +161,6 @@ pub fn alloc_id() -> Option<TaskId> {
     Some(sched.lock().alloc_id())
 }
 
-/// Mark the current task as Dead and yield (backwards compatibility).
-pub fn exit_current() -> ! {
-    exit_current_with_code(0);
-}
-
 /// Mark the current task as Dead with the given exit code and yield.
 ///
 /// Encodes the exit code as a standard Unix wait status `(code & 0xFF) << 8`,
@@ -278,43 +273,11 @@ pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), Errno> {
     }
 }
 
-/// Mark the current task as Blocked and yield the CPU, but only if
-/// `should_block` returns true when called with interrupts disabled.
+/// Block the current task until it is woken, but only if `should_block`
+/// returns true. Returns `Err(Interrupted)` if a signal woke it.
 ///
-/// Used by blocking syscalls (e.g. `sys_read`) when there is no data
-/// available. The task will be woken by `wake_reader()`.
-///
-/// The condition check + block + switch are all done under the scheduler's
-/// IRQ-disabling lock. Because interrupts are disabled while the lock is
-/// held, no IRQ can sneak in between the condition check and the state
-/// change — this closes the race where an IRQ pushes data and calls
-/// `wake_reader()` before the task is actually marked Blocked.
-pub fn block_current_if(should_block: impl FnOnce() -> bool) {
-    let pending = {
-        let Some(sched) = SCHEDULER.get() else {
-            return;
-        };
-        let mut guard = sched.lock();
-        // Re-check with interrupts disabled: if data arrived between the
-        // caller's check and us acquiring the lock, don't block.
-        if !should_block() {
-            return;
-        }
-        guard.block_current();
-        guard.prepare_switch()
-    };
-
-    if let Some(p) = pending {
-        activate_task(p.new_kstack_top, p.new_cr3);
-        unsafe { context::yield_now(p.old_rsp_ptr, p.new_rsp) };
-    }
-}
-
-/// Like `block_current_if`, but returns `Err(Interrupted)` if woken by
-/// a signal rather than by the expected event.
-///
-/// Used by blocking syscalls (pipe read/write, serial read, waitpid) to
-/// support signal interruption with EINTR.
+/// The condition is checked with the scheduler locked and interrupts off, so
+/// an event cannot arrive between the check and the task being marked Blocked.
 pub fn block_current_if_interruptible(should_block: impl FnOnce() -> bool) -> Result<(), Errno> {
     let pending = {
         let Some(sched) = SCHEDULER.get() else {

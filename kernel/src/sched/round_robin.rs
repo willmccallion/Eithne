@@ -158,34 +158,14 @@ impl RoundRobinScheduler {
         self.current.as_mut().and_then(|t| t.fd_table.as_mut())
     }
 
-    /// Mark the currently running task as Dead so it won't be re-queued.
-    pub const fn kill_current(&mut self) {
-        if let Some(ref mut cur) = self.current {
-            cur.state = TaskState::Dead;
-        }
-    }
-
     /// Mark the currently running task as Blocked.
     ///
     /// The task will be re-queued but skipped by `pop_next_ready()` until
-    /// `wake_blocked()` sets it back to `Ready`.
+    /// `wake_task()` sets it back to `Ready`.
     pub const fn block_current(&mut self) {
         if let Some(ref mut cur) = self.current {
             cur.state = TaskState::Blocked;
         }
-    }
-
-    /// Wake the first `Blocked` task in the queue by setting it to `Ready`.
-    ///
-    /// Returns `true` if a task was woken.
-    pub fn wake_blocked(&mut self) -> bool {
-        for task in &mut self.queue {
-            if task.state == TaskState::Blocked {
-                task.state = TaskState::Ready;
-                return true;
-            }
-        }
-        false
     }
 
     /// Decrement timeslice; return true when expired.
@@ -211,27 +191,6 @@ impl RoundRobinScheduler {
         if let Some(ref mut cur) = self.current {
             cur.state = TaskState::Dead;
             cur.exit_code = Some(status);
-        }
-    }
-
-    /// Convert the current Dead task into a zombie record.
-    ///
-    /// Frees the task's address space, FD table, and kernel stack, keeping
-    /// only the PID, parent, and exit status for waitpid.
-    pub fn reap_current_to_zombie(&mut self) {
-        if let Some(ref mut cur) = self.current {
-            if cur.state != TaskState::Dead {
-                return;
-            }
-            let id = cur.id;
-            let parent = cur.parent.unwrap_or(TaskId(0));
-            let status = cur.exit_code.unwrap_or(0);
-
-            // Drop expensive resources while we still own the task.
-            cur.aspace = None;
-            cur.fd_table = None;
-
-            self.zombies.push(Zombie { id, parent, status });
         }
     }
 

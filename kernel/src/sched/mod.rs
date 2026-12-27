@@ -12,11 +12,13 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use abi::{Errno, Signal};
 
-use crate::arch::x86_64::paging::load_page_tables;
+use crate::arch::cpu::{InterruptGuard, halt};
+use crate::arch::paging::load_page_tables;
+use crate::arch::syscall::set_syscall_stack;
 use crate::fs::vfs;
 use crate::ipc::pipe::pipe_close;
-use crate::sync::{InterruptGuard, IrqSpinlock, Once};
-use crate::{arch, println};
+use crate::println;
+use crate::sync::{IrqSpinlock, Once};
 use context::yield_now;
 use fd::FdKind;
 use process::Task;
@@ -54,7 +56,6 @@ pub fn spawn(name: &'static str, entry_fn: fn() -> !) -> Option<TaskId> {
 }
 
 /// Spawn a user-mode process from an ELF binary.
-#[cfg(target_arch = "x86_64")]
 pub fn spawn_user_from_elf(elf_data: &[u8]) -> Option<TaskId> {
     let sched = SCHEDULER.get()?;
     let mut guard = sched.lock();
@@ -176,7 +177,7 @@ pub fn exit_current(wait_status: i32) -> ! {
         true
     });
     // The idle task is always ready to take over, so this is never reached.
-    arch::halt()
+    halt()
 }
 
 /// Close every file the current task has open.
@@ -302,7 +303,7 @@ pub fn yield_cpu() {
 ///
 /// Must be called with interrupts off, right before resuming the task.
 fn activate_task(switch: &PendingSwitch) {
-    arch::set_syscall_stack(switch.new_kstack_top);
+    set_syscall_stack(switch.new_kstack_top);
     // SAFETY: the tables belong to the incoming task, which is alive, or are
     // the kernel's own. Both map the kernel.
     unsafe { load_page_tables(switch.new_cr3) };

@@ -5,6 +5,7 @@ use core::arch::asm;
 
 use abi::Signal;
 
+use super::cpu::halt;
 use super::idt::InterruptFrame;
 use crate::{println, sched};
 
@@ -79,11 +80,7 @@ fn halt_with(name: &str, frame: &InterruptFrame) -> ! {
     println!();
     println!("  --- system halted ---");
     println!();
-
-    loop {
-        // SAFETY: nothing is left to run.
-        unsafe { asm!("cli; hlt", options(nomem, nostack)) };
-    }
+    halt()
 }
 
 fn print_page_fault_flags(error_code: u64) {

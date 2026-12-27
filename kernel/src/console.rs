@@ -1,6 +1,6 @@
 use core::fmt;
 
-use crate::arch;
+use crate::arch::serial;
 use crate::drivers::fb::console::fb_write;
 
 /// The console as a target for formatted text.
@@ -15,7 +15,7 @@ impl fmt::Write for Writer {
 
 /// Write text to the serial port and the screen.
 pub fn write(text: &[u8]) {
-    arch::write_serial(text);
+    serial::write(text);
     fb_write(text);
 }
 

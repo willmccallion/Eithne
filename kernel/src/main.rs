@@ -72,10 +72,9 @@ pub struct FrameBufferInfo {
 #[allow(clippy::expect_used)] // Boot-time entry point: panicking is appropriate for fatal init failures.
 #[entry]
 fn efi_main() -> Status {
-    arch::early_init();
+    arch::serial::init();
 
     println!("[eithne] kernel booting...");
-    println!("[eithne] architecture: {}", arch::ARCH_NAME);
 
     // Load ELF binaries from ESP before exiting boot services.
     let esp_bins = load_esp_binaries();
@@ -224,17 +223,17 @@ fn kernel_main(
         max_phys = max_phys.max(fb.base + fb.size as u64);
     }
     max_phys = max_phys.max(drivers::pci::max_bar_address());
-    arch::init_higher_half(max_phys);
+    arch::paging::init_higher_half(max_phys);
     mm::set_higher_half_offset(KERNEL_VIRT_BASE);
-    arch::save_boot_mappings();
+    arch::paging::save_boot_mappings();
 
     // The GDT and IDT are addressed through the direct map.
     arch::init_interrupts();
-    arch::init_syscalls();
+    arch::syscall::init();
 
     fs::init();
     drivers::serial::init();
-    arch::enable_serial_rx();
+    arch::serial::enable_rx_interrupt();
     drivers::block::init();
 
     if let Some(fb) = fb_info {
@@ -243,7 +242,6 @@ fn kernel_main(
         println!("[fb] framebuffer console initialized");
     }
 
-    #[cfg(target_arch = "x86_64")]
     store_esp_binaries_in_vfs(esp_bins);
 
     sched::init();
@@ -252,7 +250,6 @@ fn kernel_main(
     let _ = sched::spawn("idle", idle_task);
 
     // The first program on the boot disk becomes the init process.
-    #[cfg(target_arch = "x86_64")]
     if let Some(ref bin) = esp_bins.entries[0] {
         let phys_addr = bin.ptr.as_ptr() as u64;
         let virt_ptr = mm::addr::phys_to_virt(mm::addr::PhysAddr::new(phys_addr));
@@ -266,7 +263,7 @@ fn kernel_main(
     sched::yield_cpu();
 
     // Fallback: if no tasks are runnable, halt.
-    arch::halt();
+    arch::cpu::halt();
 }
 
 /// Store all ESP-loaded binaries into the VFS.
@@ -307,6 +304,6 @@ fn store_esp_binaries_in_vfs(bins: &EspBinaries) {
 
 fn idle_task() -> ! {
     loop {
-        arch::halt_once();
+        arch::cpu::wait_for_interrupt();
     }
 }

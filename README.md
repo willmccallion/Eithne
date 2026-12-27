@@ -109,10 +109,6 @@ Each task gets a **64 KiB kernel stack** allocated from the buddy allocator.
 
 ---
 
-The `ArchPlatform` trait abstracts early init, interrupt control, serial output, and halt; x86_64 is the only implementation.
-
----
-
 ## Building & Running
 
 **Requirements:** Rust nightly (pinned via `rust-toolchain.toml`) · QEMU · OVMF (`edk2-ovmf`)

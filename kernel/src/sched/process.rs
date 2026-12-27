@@ -6,7 +6,7 @@ use kernel_core::signal::SignalState;
 use super::context::{InterruptFrame, TaskStack};
 use super::fd::FdTable;
 use super::traits::TaskId;
-use crate::arch::x86_64::AddressSpace;
+use crate::arch::paging::AddressSpace;
 use crate::mm::heap_range::HeapRange;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +25,6 @@ pub struct Task {
     pub stack: TaskStack,
     pub name: &'static str,
     /// User-mode address space.  None for kernel threads.
-    #[cfg(target_arch = "x86_64")]
     pub aspace: Option<AddressSpace>,
     /// Per-process file descriptor table. None for kernel threads.
     pub fd_table: Option<FdTable>,
@@ -49,7 +48,6 @@ impl Task {
             saved_rsp: stack.place_frame(first_frame),
             stack,
             name,
-            #[cfg(target_arch = "x86_64")]
             aspace: None,
             fd_table: None,
             parent: None,

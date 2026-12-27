@@ -4,8 +4,7 @@ use abi::Errno;
 use kernel_core::addr::pages;
 
 use super::addr::{PAGE_SIZE, VirtAddr};
-use crate::arch::x86_64::AddressSpace;
-use crate::arch::x86_64::paging::PagePermissions;
+use crate::arch::paging::{AddressSpace, PagePermissions};
 
 /// A process's heap. It is mapped from `start` to `end`, the program break,
 /// and can grow up to `limit`. All three are page boundaries.

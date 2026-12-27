@@ -1,42 +1,14 @@
-//! Interrupt masking, and a spinlock that masks interrupts while it is held.
+//! A spinlock that masks interrupts while it is held.
 //!
 //! On one CPU, a lock whose holder can be interrupted deadlocks as soon as the
 //! interrupt, or a task it switches to, wants the same lock.
 
-use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-const RFLAGS_INTERRUPTS_ON: u64 = 1 << 9;
-
-/// Keeps interrupts off until it is dropped, then restores the earlier state.
-#[must_use]
-pub struct InterruptGuard {
-    were_enabled: bool,
-}
-
-impl InterruptGuard {
-    pub fn new() -> Self {
-        let rflags: u64;
-        // SAFETY: masking interrupts is always allowed in ring 0. Without
-        // `nomem`, the compiler keeps memory accesses on their side of it.
-        unsafe { asm!("pushfq", "pop {}", "cli", out(reg) rflags) };
-        Self {
-            were_enabled: rflags & RFLAGS_INTERRUPTS_ON != 0,
-        }
-    }
-}
-
-impl Drop for InterruptGuard {
-    fn drop(&mut self) {
-        if self.were_enabled {
-            // SAFETY: interrupts were on when the guard was made.
-            unsafe { asm!("sti", options(nostack)) };
-        }
-    }
-}
+use crate::arch::cpu::InterruptGuard;
 
 pub struct IrqSpinlock<T: ?Sized> {
     locked: AtomicBool,

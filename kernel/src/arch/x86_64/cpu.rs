@@ -2,14 +2,56 @@
 
 use core::arch::asm;
 
-/// Execute a single `hlt` instruction.
+const RFLAGS_INTERRUPTS_ON: u64 = 1 << 9;
+
+/// Keeps interrupts off until it is dropped, then restores the earlier state.
+#[must_use]
+pub struct InterruptGuard {
+    were_enabled: bool,
+}
+
+impl InterruptGuard {
+    pub fn new() -> Self {
+        let rflags: u64;
+        // SAFETY: masking interrupts is always allowed in ring 0. Without
+        // `nomem`, the compiler keeps memory accesses on their side of it.
+        unsafe { asm!("pushfq", "pop {}", "cli", out(reg) rflags) };
+        Self {
+            were_enabled: rflags & RFLAGS_INTERRUPTS_ON != 0,
+        }
+    }
+}
+
+impl Drop for InterruptGuard {
+    fn drop(&mut self) {
+        if self.were_enabled {
+            // SAFETY: interrupts were on when the guard was made.
+            unsafe { enable_interrupts() };
+        }
+    }
+}
+
+/// Let interrupts through.
 ///
-/// Suspends the CPU until the next interrupt arrives.  Unlike `halt()` in the
-/// arch facade, this returns after the interrupt is handled, allowing a loop
-/// body to yield back to the scheduler.
-#[inline]
-pub fn halt_once() {
-    unsafe {
-        asm!("hlt", options(nomem, nostack, preserves_flags));
+/// # Safety
+/// There must be a handler for every interrupt, and the caller must not hold
+/// anything that a handler or another task needs.
+pub unsafe fn enable_interrupts() {
+    // SAFETY: the caller guarantees that interrupts can be handled. Without
+    // `nomem`, the compiler keeps memory accesses on their side of it.
+    unsafe { asm!("sti", options(nostack)) };
+}
+
+/// Pause until the next interrupt has been handled.
+pub fn wait_for_interrupt() {
+    // SAFETY: this only pauses the CPU.
+    unsafe { asm!("hlt", options(nostack, preserves_flags)) };
+}
+
+/// Stop for good.
+pub fn halt() -> ! {
+    loop {
+        // SAFETY: this only stops the CPU, with nothing left that it should do.
+        unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
     }
 }

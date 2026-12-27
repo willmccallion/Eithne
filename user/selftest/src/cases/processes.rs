@@ -29,7 +29,7 @@ pub const CASES: &[Case] = cases![
 const LONG_LOOP: u64 = 400_000_000;
 
 /// Together these need far more memory than the boot tests' machine has.
-const MANY_PROCESSES: usize = 50;
+const MANY_PROCESSES: usize = 500;
 
 /// More processes than that machine could hold if each had a whole stack.
 const WAITING_PROCESSES: usize = 200;

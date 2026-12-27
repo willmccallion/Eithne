@@ -315,6 +315,9 @@ const ARITHMETIC_RFLAGS: u64 = 0xCD5;
 const USER_TASK_VECTOR: u64 = 0xFD;
 
 fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
+    // This comes first because it can fail, and copied files need closing.
+    let child_stack = TaskStack::allocate().ok_or(Errno::NoMemory)?;
+
     // Gather info from the current (parent) task under the scheduler lock.
     let result = sched::with_scheduler(|guard| {
         let Some(cur) = guard.current_task_mut() else {
@@ -352,7 +355,6 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
         None => return Err(Errno::NoMemory),
     };
 
-    let child_stack = TaskStack::allocate().ok_or(Errno::NoMemory)?;
     let child_rsp = child_stack.place_frame(InterruptFrame {
         r15: parent_frame.r15,
         r14: parent_frame.r14,

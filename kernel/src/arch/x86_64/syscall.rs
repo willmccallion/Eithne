@@ -324,16 +324,12 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
             cloned
         });
 
-        // Clone cwd.
         let child_cwd = cur.cwd.clone();
 
-        // Clone program break.
-        let child_brk = cur.brk;
-
-        Ok((parent_id, aspace, fdt, sig_state, child_cwd, child_brk))
+        Ok((parent_id, aspace, fdt, sig_state, child_cwd, cur.heap))
     });
 
-    let (parent_id, child_aspace, child_fdt, child_signals, child_cwd, child_brk) = match result {
+    let (parent_id, child_aspace, child_fdt, child_signals, child_cwd, child_heap) = match result {
         Some(Ok(v)) => v,
         Some(Err(errno)) => return Err(errno),
         None => return Err(Errno::NoMemory),
@@ -381,7 +377,7 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
         parent: Some(parent_id),
         signals: child_signals,
         cwd: child_cwd,
-        brk: child_brk,
+        heap: child_heap,
     };
 
     sched::add_task(child_task);
@@ -512,8 +508,7 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
         unsafe { load_page_tables(loaded.aspace.cr3()) };
         task.aspace = Some(loaded.aspace);
 
-        // Set the new program break.
-        task.brk = loaded.brk;
+        task.heap = Some(loaded.heap);
 
         // POSIX exec: reset caught signals to SIG_DFL, clear pending.
         // SIG_IGN dispositions are preserved across exec.

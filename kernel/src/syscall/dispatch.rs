@@ -5,13 +5,12 @@ use core::{ptr, slice};
 
 use abi::{DirEntry, Errno, FileType, OpenFlags, Stat, Syscall, SyscallResult, WaitStatus};
 
-use crate::arch::x86_64::paging::PagePermissions;
 use crate::drivers::fb::console::fb_write_str;
 use crate::drivers::serial;
 use crate::fs::vfs;
 use crate::ipc::pipe;
 use crate::ipc::signal::{NSIG, SIG_DFL, SIG_IGN, SIGKILL, SigAction, SigActionUser, SignalState};
-use crate::mm::addr::{PAGE_SIZE, VirtAddr};
+use crate::mm::addr::VirtAddr;
 use crate::sched::TaskId;
 use crate::sched::fd::FdKind;
 use crate::{arch, sched};
@@ -629,60 +628,15 @@ fn sys_sigprocmask(args: &[usize; 6]) -> SyscallResult {
 
 /// `sys_brk(new_brk) -> current_brk`
 ///
-/// If new_brk == 0, returns the current program break.
-/// Otherwise, grows or shrinks the heap by mapping/unmapping pages.
+/// Moves the program break to `new_brk`, or only returns it if that is 0.
 fn sys_brk(args: &[usize; 6]) -> SyscallResult {
     let requested = args[0] as u64;
-
-    // brk(0): query current break.
-    if requested == 0 {
-        return sched::with_current_task(|t| Ok(t.brk as usize));
-    }
-
-    // Page-align the request upward.
-    let page_mask = (PAGE_SIZE as u64) - 1;
-    let new_brk = (requested + page_mask) & !page_mask;
-
-    let cur_brk = sched::with_current_task(|t| Ok(t.brk as usize))? as u64;
-
-    if new_brk == cur_brk {
-        return Ok(new_brk as usize);
-    }
-
-    if new_brk > cur_brk {
-        // Growing: allocate and map new pages.
-        let mut addr = cur_brk;
-        while addr < new_brk {
-            let _ = sched::with_current_task(|task| {
-                let aspace = task.aspace.as_mut().ok_or(Errno::InvalidArgument)?;
-                aspace
-                    .map_zeroed_page(VirtAddr::new(addr), PagePermissions::READ_WRITE)
-                    .map_err(|_| Errno::NoMemory)
-            })?;
-            addr += PAGE_SIZE as u64;
+    sched::with_current_task(|task| {
+        let memory = task.aspace.as_mut().ok_or(Errno::InvalidArgument)?;
+        let heap = task.heap.as_mut().ok_or(Errno::InvalidArgument)?;
+        if requested != 0 {
+            heap.move_end(VirtAddr::new(requested), memory)?;
         }
-
-        // Update the task's brk.
-        sched::with_current_task(|t| {
-            t.brk = new_brk;
-            Ok(new_brk as usize)
-        })
-    } else {
-        // Shrinking: unmap pages from new_brk to cur_brk.
-        let mut addr = new_brk;
-        while addr < cur_brk {
-            let _ = sched::with_current_task(|task| {
-                let aspace = task.aspace.as_mut().ok_or(Errno::InvalidArgument)?;
-                aspace.free_page(VirtAddr::new(addr));
-                Ok(())
-            });
-            addr += PAGE_SIZE as u64;
-        }
-
-        // Update the task's brk.
-        sched::with_current_task(|t| {
-            t.brk = new_brk;
-            Ok(new_brk as usize)
-        })
-    }
+        Ok(heap.end().as_u64() as usize)
+    })
 }

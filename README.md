@@ -98,6 +98,11 @@ share after a `fork`: the writer gets a copy. A program can therefore run out of
 any write, and the kernel then ends it. Heap pages get their memory at once, so that `brk`
 can report that there is none left.
 
+The kernel itself never relies on an allocation. A system call that needs memory returns
+`NoMemory` when there is none, and blocking, waking or ending a task takes no memory at
+all. `kernel_core::fallible` has the functions to allocate with; code that uses the ones of
+Rust's `alloc` that panic does not link.
+
 **Tasks.** Every task that does not have the CPU left all its registers on its own kernel
 stack, in the same layout whether the timer interrupted it, it made a system call, or it is
 new. Resuming one is always the same few instructions. The timer ticks about 18 times a

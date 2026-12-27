@@ -30,6 +30,18 @@ pub enum Pt {}
 pub trait Level: Copy + 'static {
     /// The lowest address bit that selects an entry at this level.
     const INDEX_SHIFT: u32;
+
+    /// Visit what `entry` leads to, which covers memory from `start`. A table
+    /// comes after everything below it, so that `visit` can free it.
+    ///
+    /// # Safety
+    /// The entry must come from a valid tree. Nothing else may change that
+    /// during the walk.
+    unsafe fn walk(
+        entry: Entry<Self>,
+        start: VirtAddr,
+        visit: &mut Visit<'_>,
+    ) -> Result<(), MapError>;
 }
 
 /// A level whose entries can point at another table.
@@ -38,17 +50,36 @@ pub trait ParentLevel: Level {
     type Below: Level;
 }
 
-impl Level for Pml4 {
-    const INDEX_SHIFT: u32 = 39;
+macro_rules! impl_level_with_tables_below {
+    ($level:ty, $index_shift:literal) => {
+        impl Level for $level {
+            const INDEX_SHIFT: u32 = $index_shift;
+
+            unsafe fn walk(
+                entry: Entry<Self>,
+                start: VirtAddr,
+                visit: &mut Visit<'_>,
+            ) -> Result<(), MapError> {
+                // SAFETY: the caller guarantees the same.
+                unsafe { walk_table(entry, start, visit) }
+            }
+        }
+    };
 }
-impl Level for Pdpt {
-    const INDEX_SHIFT: u32 = 30;
-}
-impl Level for Pd {
-    const INDEX_SHIFT: u32 = 21;
-}
+impl_level_with_tables_below!(Pml4, 39);
+impl_level_with_tables_below!(Pdpt, 30);
+impl_level_with_tables_below!(Pd, 21);
+
 impl Level for Pt {
     const INDEX_SHIFT: u32 = 12;
+
+    unsafe fn walk(
+        entry: Entry<Self>,
+        start: VirtAddr,
+        visit: &mut Visit<'_>,
+    ) -> Result<(), MapError> {
+        visit(Node::Page(start, entry))
+    }
 }
 
 impl ParentLevel for Pml4 {
@@ -237,17 +268,35 @@ impl<L: ParentLevel> PageTable<L> {
     }
 }
 
-/// The entries in use one level below `entry`, which covers memory from `start`.
+/// Something that a tree consists of.
+pub enum Node {
+    /// The entry of a page, with the address that it is for.
+    Page(VirtAddr, Entry<Pt>),
+    /// The frame of a table.
+    Table(PhysAddr),
+}
+
+/// What to do with a part of a tree. An error ends the walk.
+pub type Visit<'a> = dyn FnMut(Node) -> Result<(), MapError> + 'a;
+
+/// Visit the table that `entry` leads to, and first all that is below it.
 ///
 /// # Safety
-/// The tree that the entry comes from must stay in place while the iterator is used.
-pub unsafe fn entries_below<L: ParentLevel>(
-    (start, entry): (VirtAddr, Entry<L>),
-) -> impl Iterator<Item = (VirtAddr, Entry<L::Below>)> {
-    // SAFETY: the caller guarantees the same.
-    let table = unsafe { entry.table::<'static>() };
-    table
-        .into_iter()
-        .flat_map(move |table| table.entries_from(start))
-        .filter(|(_, entry)| entry.is_present())
+/// As for `Level::walk`.
+unsafe fn walk_table<L: ParentLevel>(
+    entry: Entry<L>,
+    start: VirtAddr,
+    visit: &mut Visit<'_>,
+) -> Result<(), MapError> {
+    // SAFETY: the table is in place until `visit` gets it.
+    let Some(table) = (unsafe { entry.table() }) else {
+        return Ok(());
+    };
+    for (start, entry) in table.entries_from(start) {
+        if entry.is_present() {
+            // SAFETY: the entry is in the same tree.
+            unsafe { L::Below::walk(entry, start, visit) }?;
+        }
+    }
+    visit(Node::Table(entry.target()))
 }

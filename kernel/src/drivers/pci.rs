@@ -7,12 +7,15 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::iter::{from_fn, successors};
 
-use crate::arch::io::{inl, outl};
+use crate::arch::port::Port;
 use crate::mm::addr::PhysAddr;
 use crate::println;
 
-const CONFIG_ADDRESS_PORT: u16 = 0x0CF8;
-const CONFIG_DATA_PORT: u16 = 0x0CFC;
+// SAFETY: this only chooses what the data port leads to.
+const CONFIG_ADDRESS: Port = unsafe { Port::new(0x0CF8) };
+// SAFETY: reading changes nothing, and only `write_u32` writes to it, which
+// passes the condition on.
+const CONFIG_DATA: Port = unsafe { Port::new(0x0CFC) };
 const CONFIG_ENABLE: u32 = 1 << 31;
 
 const DEVICES_PER_BUS: u8 = 32;
@@ -137,14 +140,12 @@ impl PciAddress {
             | u32::from(self.device) << 11
             | u32::from(self.function) << 8
             | u32::from(register & !0b11);
-        // SAFETY: this only chooses what the data port leads to.
-        unsafe { outl(CONFIG_ADDRESS_PORT, address) };
+        CONFIG_ADDRESS.write_u32(address);
     }
 
     pub fn read_u32(self, register: u8) -> u32 {
         self.select(register);
-        // SAFETY: reading the registers of a device changes nothing.
-        unsafe { inl(CONFIG_DATA_PORT) }
+        CONFIG_DATA.read_u32()
     }
 
     fn read_u16(self, register: u8) -> u16 {
@@ -160,8 +161,7 @@ impl PciAddress {
     /// safety.
     unsafe fn write_u32(self, register: u8, value: u32) {
         self.select(register);
-        // SAFETY: the caller guarantees that the device can have this value.
-        unsafe { outl(CONFIG_DATA_PORT, value) };
+        CONFIG_DATA.write_u32(value);
     }
 
     fn write_command(self, command: u16) {

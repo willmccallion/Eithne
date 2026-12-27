@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use super::stack::TaskStack;
 use super::wait_queue::WaitQueueId;
 use crate::arch::paging::load_page_tables;
-use crate::arch::syscall::set_syscall_stack;
+use crate::arch::syscall::set_task_stack;
 use crate::arch::trap_frame::TrapFrame;
 use crate::process::Process;
 
@@ -73,7 +73,7 @@ impl Task<Ready> {
     /// Give the task the CPU, except for the registers. Returns the RSP to
     /// restore those from.
     pub fn run(self) -> (Task<Running>, u64) {
-        set_syscall_stack(self.body.stack.top().as_u64());
+        set_task_stack(self.body.stack.top().as_u64());
         // SAFETY: the task owns these tables, which map the kernel, and it
         // stays alive until the CPU uses others.
         unsafe { load_page_tables(self.body.process.memory.cr3()) };

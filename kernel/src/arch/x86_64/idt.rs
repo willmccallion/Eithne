@@ -1,28 +1,20 @@
-//! Interrupt Descriptor Table for x86_64.
-//!
-//! Maps interrupt vectors (0-255) to handler functions.
-//! Vectors 0-31 are CPU exceptions, 32-47 are PIC IRQs.
+//! What the CPU does for each interrupt: run a stub, which leads to a handler.
 
 use core::arch::{asm, global_asm};
-use core::cell::UnsafeCell;
+use core::array::from_fn;
 
 use super::exception::{BREAKPOINT, DOUBLE_FAULT, NMI, handle_exception};
-use super::gdt;
-use super::interrupts::irq_handler;
+use super::gdt::{DOUBLE_FAULT_STACK_INDEX, KERNEL_CS, NMI_STACK_INDEX, TablePointer};
+use super::interrupts::{FIRST_VECTOR, LAST_VECTOR, handle_interrupt};
 use super::trap_frame::{TrapFrame, push_registers};
 use crate::println;
 use crate::sched::check_resched;
-
-const IDT_ENTRIES: usize = 256;
+use crate::sync::Once;
 
 /// Last vector that the CPU reserves for exceptions.
-const EXCEPTION_END: u8 = 31;
-/// First vector used by PIC IRQs (IRQ0 = timer).
-const IRQ_BASE: u8 = 32;
-/// Last PIC IRQ vector (IRQ15).
-const IRQ_END: u8 = 47;
+const LAST_EXCEPTION: u8 = FIRST_VECTOR - 1;
 /// What the stub that all later vectors share reports.
-const UNUSED_VECTOR: u8 = IRQ_END + 1;
+const UNUSED_VECTOR: u8 = LAST_VECTOR + 1;
 const STUB_COUNT: usize = UNUSED_VECTOR as usize + 1;
 
 /// The exceptions for which the CPU pushes an error code, a bit for each.
@@ -31,55 +23,77 @@ const VECTORS_WITH_ERROR_CODE: u32 = 1 << 8 | 0b11111 << 10 | 1 << 17 | 1 << 21 
 /// The distance between the stubs of two vectors.
 const STUB_SIZE: usize = 16;
 
-/// A single IDT gate descriptor (16 bytes in 64-bit mode).
+const PRESENT: u8 = 1 << 7;
+/// Interrupts are off in the handler.
+const INTERRUPT_GATE: u8 = 0xE;
+/// Programs can raise the interrupt themselves.
+const FOR_USER: u8 = 3 << 5;
+
+/// Where the CPU goes for one interrupt, and on which stack.
 #[derive(Clone, Copy)]
-#[repr(C, packed)]
-struct IdtEntry {
-    offset_low: u16,
+#[repr(C)]
+struct Gate {
+    handler_low: u16,
     selector: u16,
-    ist: u8,
-    type_attr: u8,
-    offset_mid: u16,
-    offset_high: u32,
-    _reserved: u32,
+    /// 0 for the kernel stack in use.
+    stack_index: u8,
+    attributes: u8,
+    handler_middle: u16,
+    handler_high: u32,
+    reserved: u32,
 }
 
-impl IdtEntry {
-    const fn empty() -> Self {
-        Self {
-            offset_low: 0,
-            selector: 0,
-            ist: 0,
-            type_attr: 0,
-            offset_mid: 0,
-            offset_high: 0,
-            _reserved: 0,
-        }
-    }
+#[repr(C, align(16))]
+struct GateTable([Gate; 256]);
 
-    /// Interrupt gate (type 0xE) — clears IF on entry.
-    const fn interrupt_gate(handler: u64, selector: u16, ist_index: u8, dpl: u8) -> Self {
+static GATES: Once<GateTable> = Once::new();
+
+impl Gate {
+    fn for_vector(vector: u8) -> Self {
+        // SAFETY: the assembly below has this many stubs of this size.
+        let stubs = unsafe { &interrupt_stubs };
+        let handler = stubs[usize::from(vector.min(UNUSED_VECTOR))].as_ptr() as u64;
+        let stack_index = match vector {
+            DOUBLE_FAULT => DOUBLE_FAULT_STACK_INDEX,
+            NMI => NMI_STACK_INDEX,
+            _ => 0,
+        };
+        let privilege = if vector == BREAKPOINT { FOR_USER } else { 0 };
         Self {
-            offset_low: handler as u16,
-            selector,
-            ist: ist_index & 0x7,
-            type_attr: 0x80 | ((dpl & 0x3) << 5) | 0x0E,
-            offset_mid: (handler >> 16) as u16,
-            offset_high: (handler >> 32) as u32,
-            _reserved: 0,
+            handler_low: handler as u16,
+            selector: KERNEL_CS,
+            stack_index,
+            attributes: PRESENT | INTERRUPT_GATE | privilege,
+            handler_middle: (handler >> 16) as u16,
+            handler_high: (handler >> 32) as u32,
+            reserved: 0,
         }
     }
 }
 
-// A stub for each vector in use, which completes the TrapFrame with an error code, if
-// the CPU does not push one, and the vector.
+/// Handle interrupts here. The kernel's segments must be loaded.
+pub fn init() {
+    let gates = GateTable(from_fn(|vector| Gate::for_vector(vector as u8)));
+    if let Some(gates) = GATES.set(gates) {
+        let pointer = TablePointer::to(gates);
+        // SAFETY: every gate leads to a stub, and the table stays in place.
+        unsafe { asm!("lidt [{}]", in(reg) &raw const pointer, options(nostack)) };
+    }
+}
+
+unsafe extern "C" {
+    static interrupt_stubs: [[u8; STUB_SIZE]; STUB_COUNT];
+}
+
+// A stub for each vector in use, which completes the TrapFrame with an error
+// code, if the CPU does not push one, and the vector.
 global_asm!(
     ".balign {STUB_SIZE}",
     "interrupt_stubs:",
     ".set vector, 0",
     ".rept {STUB_COUNT}",
     ".balign {STUB_SIZE}",
-    ".if vector > {EXCEPTION_END} || (({VECTORS_WITH_ERROR_CODE} >> vector) & 1) == 0",
+    ".if vector > {LAST_EXCEPTION} || (({VECTORS_WITH_ERROR_CODE} >> vector) & 1) == 0",
     "push 0",
     ".endif",
     ".byte 0x68", // push, with the 32-bit number that follows
@@ -89,19 +103,15 @@ global_asm!(
     ".endr",
     STUB_SIZE = const STUB_SIZE,
     STUB_COUNT = const STUB_COUNT,
-    EXCEPTION_END = const EXCEPTION_END,
+    LAST_EXCEPTION = const LAST_EXCEPTION,
     VECTORS_WITH_ERROR_CODE = const VECTORS_WITH_ERROR_CODE,
 );
 
-unsafe extern "C" {
-    static interrupt_stubs: [[u8; STUB_SIZE]; STUB_COUNT];
-}
-
-// Common handler: save registers, call the Rust dispatcher, then resume the
-// interrupted task or the one that takes over from it.
-// Uses MS x64 ABI: first arg in RCX, 32-byte shadow space required.
+// Saves the registers, calls the handler, and then resumes the interrupted task
+// or the one that takes over from it. The first argument is in RCX, and
+// `check_resched` returns the RSP of the task to resume.
 global_asm!(
-    ".align 16",
+    ".balign 16",
     "isr_common:",
     push_registers!(),
     // Unlike the other flags, the CPU keeps the interrupted program's DF.
@@ -110,69 +120,19 @@ global_asm!(
     "sub rsp, 32", // shadow space
     "call {dispatch}",
     "add rsp, 32",
-    // check_resched(interrupted RSP) returns the RSP of the task to resume.
     "mov rcx, rsp",
     "sub rsp, 32",
     "call {check_resched}",
     "mov rsp, rax",
     "jmp resume_task",
-    dispatch       = sym interrupt_dispatch,
-    check_resched  = sym check_resched,
+    dispatch = sym dispatch,
+    check_resched = sym check_resched,
 );
 
-#[repr(C, align(16))]
-struct IdtStorage {
-    entries: UnsafeCell<[IdtEntry; IDT_ENTRIES]>,
-}
-unsafe impl Sync for IdtStorage {}
-
-static IDT_STORAGE: IdtStorage = IdtStorage {
-    entries: UnsafeCell::new([IdtEntry::empty(); IDT_ENTRIES]),
-};
-
-#[repr(C, packed)]
-struct IdtPointer {
-    limit: u16,
-    base: u64,
-}
-
-pub fn init() {
-    println!("[idt] initializing ({} entries)", IDT_ENTRIES);
-
-    let entries = unsafe { &mut *IDT_STORAGE.entries.get() };
-    // SAFETY: the assembly above has this many stubs of this size.
-    let stubs = unsafe { &interrupt_stubs };
-
-    for (vector, entry) in (0..=u8::MAX).zip(entries.iter_mut()) {
-        let stub = &stubs[usize::from(vector.min(UNUSED_VECTOR))];
-        let ist = match vector {
-            DOUBLE_FAULT => 1,
-            NMI => 2,
-            _ => 0,
-        };
-        // Programs may run `int3`, but not raise any other interrupt.
-        let dpl = if vector == BREAKPOINT { 3 } else { 0 };
-        *entry = IdtEntry::interrupt_gate(stub.as_ptr() as u64, gdt::KERNEL_CS, ist, dpl);
-    }
-
-    let idtr = IdtPointer {
-        limit: (IDT_ENTRIES * size_of::<IdtEntry>() - 1) as u16,
-        base: entries.as_ptr() as u64,
-    };
-
-    unsafe {
-        asm!("lidt [{}]", in(reg) &idtr, options(nostack));
-    }
-
-    println!("[idt] loaded at {:#x}", entries.as_ptr() as u64);
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn interrupt_dispatch(frame: &TrapFrame) {
-    let vector = frame.vector as u8;
-    match vector {
-        0..=EXCEPTION_END => handle_exception(vector, frame),
-        IRQ_BASE..=IRQ_END => irq_handler(vector - IRQ_BASE),
-        _ => println!("[int] unexpected interrupt"),
+extern "C" fn dispatch(frame: &TrapFrame) {
+    match frame.vector as u8 {
+        vector @ 0..=LAST_EXCEPTION => handle_exception(vector, frame),
+        vector @ FIRST_VECTOR..=LAST_VECTOR => handle_interrupt(vector),
+        _ => println!("[interrupts] one came that no device has"),
     }
 }

@@ -50,12 +50,10 @@ pub unsafe fn init(info: &FramebufferInfo) {
     // SAFETY: the caller guarantees the same.
     let mut framebuffer = unsafe { Framebuffer::new(info) };
     framebuffer.clear(color(PaletteColor::BLACK));
-    let _ = SCREEN.call_once(|| {
-        IrqSpinlock::new(Screen {
-            framebuffer,
-            terminal,
-        })
-    });
+    let _ = SCREEN.set(IrqSpinlock::new(Screen {
+        framebuffer,
+        terminal,
+    }));
 }
 
 /// Write text to the screen, one character for each byte.

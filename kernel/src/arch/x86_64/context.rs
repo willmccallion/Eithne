@@ -8,7 +8,7 @@ use core::mem::offset_of;
 
 use super::gdt::KERNEL_CS;
 use super::trap_frame::{TrapFrame, pop_registers, push_registers};
-use crate::ipc::signal::deliver_pending_signal;
+use crate::process::signal::deliver_pending_signal;
 
 // Jump here with interrupts off and RSP at the task's TrapFrame. Signals are
 // delivered on the stack of the task they are for, because one that ends the

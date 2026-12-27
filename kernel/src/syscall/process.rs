@@ -9,7 +9,7 @@ use super::copy_and_resolve_path;
 use crate::arch::trap_frame::TrapFrame;
 use crate::mm::user_memory::{UserPtr, read_c_string};
 use crate::process::loader::STACK_SIZE;
-use crate::process::{exec, fork};
+use crate::process::{exec, exit, fork, with_current_process};
 use crate::sched;
 
 /// How much of a program's stack its arguments can take up.
@@ -57,8 +57,7 @@ fn copy_arguments(array: usize) -> Result<Vec<Vec<u8>>, Errno> {
 
 /// `sys_exit(code)`
 pub fn sys_exit(args: &[usize; 6]) -> SyscallResult {
-    let status = WaitStatus::Exited(args[0] as u8);
-    sched::exit_current(status.to_raw());
+    exit(WaitStatus::Exited(args[0] as u8))
 }
 
 /// `sys_getpid() -> pid`
@@ -69,7 +68,7 @@ pub fn sys_getpid() -> SyscallResult {
 
 /// `sys_getppid() -> parent pid`
 pub fn sys_getppid() -> SyscallResult {
-    sched::with_current_task(|task| Ok(task.parent.map_or(0, |p| p.0 as usize)))
+    with_current_process(|process| Ok(process.parent.map_or(0, |parent| parent.0 as usize)))
 }
 
 /// `pid` semantics:
@@ -92,7 +91,7 @@ pub fn sys_wait4(args: &[usize; 6]) -> SyscallResult {
 
     let (pid, status) = sched::wait_for_child(child_pid)?;
     if let Some(user_status) = user_status {
-        user_status.write(&status)?;
+        user_status.write(&status.to_raw())?;
     }
-    Ok(pid as usize)
+    Ok(pid.0 as usize)
 }

@@ -1,25 +1,24 @@
 pub mod fd;
-pub mod process;
 pub mod round_robin;
 pub mod stack;
-pub mod user;
+pub mod task;
 
-pub use fd::FdTable;
-pub use process::TaskId;
+pub use task::TaskId;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use abi::{Errno, Signal};
+use abi::{Errno, Signal, WaitStatus};
 
 use crate::arch::context::switch_stacks;
 use crate::arch::cpu::{InterruptGuard, halt, wait_for_interrupt};
-use crate::fs::vfs;
-use crate::ipc::pipe::pipe_close;
+use crate::arch::trap_frame::TrapFrame;
 use crate::println;
+use crate::process::Process;
 use crate::sync::{IrqSpinlock, Once};
-use fd::FdKind;
-use process::Task;
+use fd::FdTable;
 use round_robin::RoundRobinScheduler;
+use stack::TaskStack;
+use task::{Task, TaskState};
 
 static SCHEDULER: Once<IrqSpinlock<RoundRobinScheduler>> = Once::new();
 
@@ -51,15 +50,18 @@ pub fn run_tasks() -> ! {
     }
 }
 
-/// Spawn a user-mode process from an ELF binary.
-pub fn spawn_user_from_elf(elf_data: &[u8]) -> Option<TaskId> {
-    let sched = SCHEDULER.get()?;
-    let mut guard = sched.lock();
-    let id = guard.alloc_id();
-    let task = user::create_user_task_from_elf(id, "user_init", elf_data)?;
-    println!("[sched] spawned user task {:?} '{}'", id, task.name);
-    guard.add_task(task);
-    Some(id)
+/// Let a new process run, starting with the registers in `first_frame`.
+pub fn spawn(process: Process, stack: TaskStack, first_frame: TrapFrame) -> Result<TaskId, Errno> {
+    let mut sched = SCHEDULER.get().ok_or(Errno::Io)?.lock();
+    let id = sched.alloc_id();
+    sched.add_task(Task {
+        id,
+        state: TaskState::Ready,
+        saved_rsp: stack.place_frame(first_frame),
+        stack,
+        process,
+    });
+    Ok(id)
 }
 
 /// Run a closure with mutable access to the current task's file descriptor table.
@@ -70,10 +72,7 @@ pub fn with_current_fd_table<F, R>(f: F) -> Result<R, Errno>
 where
     F: FnOnce(&mut FdTable) -> Result<R, Errno>,
 {
-    let sched = SCHEDULER.get().ok_or(Errno::Io)?;
-    let mut guard = sched.lock();
-    let fdt = guard.current_fd_table().ok_or(Errno::InvalidArgument)?;
-    f(fdt)
+    with_current_task(|task| f(&mut task.process.files))
 }
 
 /// Called from the timer IRQ handler each tick.
@@ -140,7 +139,7 @@ pub fn current_task_id() -> Option<TaskId> {
 /// The scheduler lock is held for the duration of the closure.
 pub fn with_current_task<F, R>(f: F) -> Result<R, Errno>
 where
-    F: FnOnce(&mut process::Task) -> Result<R, Errno>,
+    F: FnOnce(&mut Task) -> Result<R, Errno>,
 {
     let sched = SCHEDULER.get().ok_or(Errno::Io)?;
     let mut guard = sched.lock();
@@ -148,51 +147,21 @@ where
     f(task)
 }
 
-/// Add a pre-built Task to the scheduler queue (used by fork).
-pub fn add_task(task: Task) {
-    if let Some(sched) = SCHEDULER.get() {
-        sched.lock().add_task(task);
-    }
-}
-
-/// Allocate a new TaskId.
-pub fn alloc_id() -> Option<TaskId> {
-    let sched = SCHEDULER.get()?;
-    Some(sched.lock().alloc_id())
-}
-
-/// End the current task and leave `wait_status` for its parent.
-pub fn exit_current(wait_status: i32) -> ! {
-    // The task has to be alive for this, because it can be preempted here.
-    close_all_files();
-
+/// End the current task and leave `status` for its parent.
+pub fn end_current(status: WaitStatus) -> ! {
     switch_task(|sched| {
-        sched.end_current(wait_status);
+        sched.end_current(status);
         true
     });
     // An ended task is never resumed, so this is never reached.
     halt()
 }
 
-/// Close every file the current task has open.
-fn close_all_files() {
-    let open_files = with_current_fd_table(|table| Ok(table.drain_all())).unwrap_or_default();
-    // Closing a pipe wakes tasks, which needs the scheduler lock to be free.
-    for file in open_files {
-        match file {
-            FdKind::Pipe(handle) => pipe_close(handle),
-            FdKind::Vfs(handle) => {
-                let _ = vfs::close(handle);
-            }
-        }
-    }
-}
-
-/// Block until a child exits, then return `(child_pid, wait_status)`.
+/// Block until a child exits, then return its ID and how it ended.
 ///
 /// If `child_pid` is `u64::MAX`, waits for any child.
 /// Returns `Err(NoChildren)` if the caller has no children.
-pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), Errno> {
+pub fn wait_for_child(child_pid: u64) -> Result<(TaskId, WaitStatus), Errno> {
     loop {
         if let Some(outcome) = poll_or_block(|sched| sched.poll_child(child_pid))? {
             return outcome;
@@ -251,30 +220,6 @@ pub fn send_signal_to(tid: TaskId, signal: Signal) -> bool {
         NEED_RESCHED.store(true, Ordering::Release);
     }
     posted
-}
-
-/// Send the current process a signal that it cannot ignore or put off, because
-/// the instruction it is at cannot be completed.
-pub fn force_signal(signal: Signal) {
-    let _ = with_current_task(|task| {
-        if let Some(signals) = task.signals.as_mut() {
-            signals.force(signal);
-        }
-        Ok(())
-    });
-}
-
-/// Send a signal to the current process. Returns `Err(Interrupted)` if the
-/// process has to act on it now, which it does when its system call ends.
-pub fn signal_current(signal: Signal) -> Result<(), Errno> {
-    with_current_task(|task| {
-        let signals = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
-        signals.post(signal);
-        if signals.has_deliverable() {
-            return Err(Errno::Interrupted);
-        }
-        Ok(())
-    })
 }
 
 /// Wake a task blocked on a pipe read or write. Called from `pipe_close`,

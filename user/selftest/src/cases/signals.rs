@@ -37,7 +37,8 @@ extern "C" fn count_call(_signal: i32) {
     let _ = CALLS.fetch_add(1, Ordering::Relaxed);
 }
 
-fn respond(signal: Signal, action: &SignalAction) -> Result<(), Failure> {
+/// Makes this process respond to `signal` with `action`.
+pub fn respond(signal: Signal, action: &SignalAction) -> Result<(), Failure> {
     succeeds("sigaction", sys_sigaction(signal, action)).map(|_| ())
 }
 

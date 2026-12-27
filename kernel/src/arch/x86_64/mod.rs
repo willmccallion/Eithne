@@ -1,5 +1,6 @@
 pub mod boot;
 pub mod cpu;
+mod exception;
 pub mod gdt;
 pub mod idt;
 pub mod interrupts;

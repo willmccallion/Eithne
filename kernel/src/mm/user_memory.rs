@@ -10,12 +10,11 @@ use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::{ptr, slice};
 
-use abi::{DirEntry, Errno, Stat};
+use abi::{DirEntry, Errno, SignalAction, SignalSet, Stat};
 
 use super::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
 use super::layout::USER_SPACE_END;
 use crate::arch::x86_64::AddressSpace;
-use crate::ipc::signal::SigActionUser;
 use crate::sched;
 
 /// Longest text that a program can pass, with the zero that ends it.
@@ -198,18 +197,18 @@ pub unsafe trait FromUser: Copy {}
 pub unsafe trait ToUser: Copy {}
 
 // SAFETY: every value of an integer is valid.
-unsafe impl FromUser for u32 {}
-// SAFETY: as above.
 unsafe impl FromUser for usize {}
+// SAFETY: it wraps an integer.
+unsafe impl FromUser for SignalSet {}
 // SAFETY: it consists of integers.
-unsafe impl FromUser for SigActionUser {}
+unsafe impl FromUser for SignalAction {}
 
 // SAFETY: integers have no padding.
-unsafe impl ToUser for u32 {}
-// SAFETY: as above.
 unsafe impl ToUser for i32 {}
+// SAFETY: as above.
+unsafe impl ToUser for SignalSet {}
 // SAFETY: its fields fill it, including a reserved one at the end.
-unsafe impl ToUser for SigActionUser {}
+unsafe impl ToUser for SignalAction {}
 // SAFETY: as above.
 unsafe impl ToUser for Stat {}
 // SAFETY: as above, which a size check next to the type makes sure of.

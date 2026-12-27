@@ -2,13 +2,16 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
-use abi::{DirEntry, Errno, FileType, OpenFlags, Syscall, SyscallResult, WaitStatus};
+use abi::{
+    DirEntry, Errno, FileType, MaskChange, OpenFlags, Signal, SignalAction, SignalResponse,
+    SignalSet, Syscall, SyscallResult, WaitStatus,
+};
 
 use crate::drivers::serial;
 use crate::fs::vfs;
 use crate::ipc::pipe::{self, PipeHandle};
-use crate::ipc::signal::{NSIG, SIG_DFL, SIG_IGN, SIGKILL, SigAction, SigActionUser, SignalState};
 use crate::mm::addr::VirtAddr;
+use crate::mm::layout::USER_SPACE_END;
 use crate::mm::user_memory::{UserPtr, UserSlice, read_c_string, write_bytes};
 use crate::sched::TaskId;
 use crate::sched::fd::FdKind;
@@ -373,15 +376,9 @@ fn sys_wait4(args: &[usize; 6]) -> SyscallResult {
 
 /// `sys_kill(pid, sig) -> 0`
 fn sys_kill(args: &[usize; 6]) -> SyscallResult {
-    let pid = args[0] as u64;
-    let sig = args[1] as u8;
-
-    if sig == 0 || (sig as usize) >= NSIG {
-        return Err(Errno::InvalidArgument);
-    }
-
-    let tid = TaskId(pid);
-    if sched::send_signal_to(tid, sig) {
+    let pid = TaskId(args[0] as u64);
+    let signal = parse_signal(args[1])?;
+    if sched::send_signal_to(pid, signal) {
         Ok(0)
     } else {
         Err(Errno::NotFound)
@@ -390,100 +387,64 @@ fn sys_kill(args: &[usize; 6]) -> SyscallResult {
 
 /// `sys_sigaction(sig, new_act_ptr, old_act_ptr) -> 0`
 fn sys_sigaction(args: &[usize; 6]) -> SyscallResult {
-    let sig = args[0] as u8;
-    let user_new = UserPtr::<SigActionUser>::optional(args[1]);
-    let user_old = UserPtr::<SigActionUser>::optional(args[2]);
+    let signal = parse_signal(args[0])?;
+    let user_new = UserPtr::<SignalAction>::optional(args[1]);
+    let user_old = UserPtr::<SignalAction>::optional(args[2]);
 
-    // Validate signal number.
-    if sig == 0 || (sig as usize) >= NSIG {
+    if signal == Signal::Kill {
         return Err(Errno::InvalidArgument);
     }
-    // Cannot change disposition of SIGKILL.
-    if sig == SIGKILL {
-        return Err(Errno::InvalidArgument);
+    let new_action = user_new.map(UserPtr::read).transpose()?;
+    if new_action.is_some_and(calls_outside_user_space) {
+        return Err(Errno::BadAddress);
     }
 
-    let new_action = user_new
-        .map(UserPtr::read)
-        .transpose()?
-        .map(|action| match action.handler {
-            SIG_DFL => SigAction::Default,
-            SIG_IGN => SigAction::Ignore,
-            address => SigAction::Handler(address),
-        });
-
-    // Under scheduler lock: swap action.
     let old_action = sched::with_current_task(|task| {
-        let sig_state = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
-
-        let old = sig_state.actions[sig as usize];
-
-        if let Some(new) = new_action {
-            sig_state.actions[sig as usize] = new;
+        let signals = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
+        let old_action = signals.action(signal);
+        if let Some(new_action) = new_action {
+            signals.set_action(signal, new_action);
         }
-
-        Ok(old)
+        Ok(old_action)
     })?;
-
     if let Some(user_old) = user_old {
-        let handler = match old_action {
-            SigAction::Default => SIG_DFL,
-            SigAction::Ignore => SIG_IGN,
-            SigAction::Handler(address) => address,
-        };
-        user_old.write(&SigActionUser {
-            handler,
-            flags: 0,
-            mask: 0,
-            pad: 0,
-        })?;
+        user_old.write(&old_action)?;
     }
-
     Ok(0)
 }
 
-// `sys_sigprocmask(how, set_ptr, oldset_ptr) -> 0`
-// sigprocmask `how` values (Linux-compatible).
-const SIG_BLOCK: usize = 0;
-const SIG_UNBLOCK: usize = 1;
-const SIG_SETMASK: usize = 2;
-
-fn sys_sigprocmask(args: &[usize; 6]) -> SyscallResult {
-    let how = args[0];
-    let user_new = UserPtr::<u32>::optional(args[1]);
-    let user_old = UserPtr::<u32>::optional(args[2]);
-
-    if how > SIG_SETMASK {
-        return Err(Errno::InvalidArgument);
+const fn calls_outside_user_space(action: SignalAction) -> bool {
+    match action.response() {
+        SignalResponse::Call(handler) => handler as u64 >= USER_SPACE_END.as_u64(),
+        SignalResponse::Default | SignalResponse::Ignore => false,
     }
+}
+
+fn parse_signal(argument: usize) -> Result<Signal, Errno> {
+    u8::try_from(argument)
+        .ok()
+        .and_then(Signal::from_number)
+        .ok_or(Errno::InvalidArgument)
+}
+
+/// `sys_sigprocmask(how, set_ptr, oldset_ptr) -> 0`
+fn sys_sigprocmask(args: &[usize; 6]) -> SyscallResult {
+    let change = MaskChange::from_number(args[0]).ok_or(Errno::InvalidArgument)?;
+    let user_new = UserPtr::<SignalSet>::optional(args[1]);
+    let user_old = UserPtr::<SignalSet>::optional(args[2]);
 
     let new_mask = user_new.map(UserPtr::read).transpose()?;
-
-    // Under scheduler lock: read old mask, apply new mask.
     let old_mask = sched::with_current_task(|task| {
-        let sig_state = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
-
-        let old = sig_state.blocked;
-
-        if let Some(set) = new_mask {
-            // SIGKILL can never be blocked.
-            let kill_bit = SignalState::sig_bit(SIGKILL);
-
-            match how {
-                SIG_BLOCK => sig_state.blocked |= set & !kill_bit,
-                SIG_UNBLOCK => sig_state.blocked &= !set,
-                SIG_SETMASK => sig_state.blocked = set & !kill_bit,
-                _ => {}
-            }
+        let signals = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
+        let old_mask = signals.blocked();
+        if let Some(new_mask) = new_mask {
+            signals.change_blocked(change, new_mask);
         }
-
-        Ok(old)
+        Ok(old_mask)
     })?;
-
     if let Some(user_old) = user_old {
         user_old.write(&old_mask)?;
     }
-
     Ok(0)
 }
 

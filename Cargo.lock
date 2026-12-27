@@ -47,6 +47,9 @@ dependencies = [
 [[package]]
 name = "kernel-core"
 version = "0.1.0"
+dependencies = [
+ "abi",
+]
 
 [[package]]
 name = "libsys"

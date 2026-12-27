@@ -6,8 +6,9 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use abi::Signal;
+
 use super::serial;
-use crate::ipc::signal::SIGINT;
 use crate::sched::{self, TaskId};
 
 /// Shift key state — set on make, cleared on break.
@@ -128,7 +129,7 @@ pub fn handle_scancode(scancode: u8) {
     if CTRL_HELD.load(Ordering::Relaxed) && scancode == KEY_C {
         let tid = serial::SERIAL_READER_TID.load(Ordering::Acquire);
         if tid != 0 {
-            let _ = sched::send_signal_to(TaskId(tid), SIGINT);
+            let _ = sched::send_signal_to(TaskId(tid), Signal::Interrupt);
         }
         return;
     }

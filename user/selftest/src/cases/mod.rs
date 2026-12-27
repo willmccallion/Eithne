@@ -5,6 +5,7 @@ mod files;
 mod memory;
 mod pipes;
 mod processes;
+mod signals;
 
 use crate::check::Failure;
 
@@ -28,4 +29,5 @@ pub const SUITES: &[&[Case]] = &[
     memory::CASES,
     pipes::CASES,
     processes::CASES,
+    signals::CASES,
 ];

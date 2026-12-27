@@ -4,9 +4,10 @@
 //! trivial enough to not warrant a separate binary live here. Everything
 //! else is a standalone program in `/bin/`.
 
+use libsys::Signal;
 use libsys::io::{CLR_BOLD, CLR_RED, CLR_RESET, print, print_bytes, print_error, println};
 use libsys::path::{bytes_to_str, parse_usize, resolve_path, split_first};
-use libsys::syscall::{SIGTERM, sys_chdir, sys_exit, sys_kill};
+use libsys::syscall::{sys_chdir, sys_exit, sys_kill};
 
 /// Print the list of available commands.
 pub fn cmd_help() {
@@ -109,15 +110,17 @@ pub fn cmd_kill(args: &[u8]) {
     let (pid_str, rest) = split_first(args);
     let pid = parse_usize(pid_str);
 
-    let sig = if rest.is_empty() {
-        SIGTERM
+    let signal = if rest.is_empty() {
+        Some(Signal::Terminate)
     } else {
-        let (sig_str, _) = split_first(rest);
-        parse_usize(sig_str)
+        let (number, _) = split_first(rest);
+        u8::try_from(parse_usize(number))
+            .ok()
+            .and_then(Signal::from_number)
     };
 
-    let ret = sys_kill(pid, sig);
-    if ret < 0 {
+    let is_sent = signal.is_some_and(|signal| sys_kill(pid, signal) >= 0);
+    if !is_sent {
         print(CLR_RED);
         print("error");
         print(CLR_RESET);

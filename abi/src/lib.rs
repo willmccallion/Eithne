@@ -46,6 +46,6 @@ mod wait;
 
 pub use errno::{Errno, SyscallResult, decode_result, encode_result};
 pub use file::{DirEntry, FileType, NAME_MAX, OpenFlags, Stat};
-pub use signal::Signal;
+pub use signal::{MaskChange, Signal, SignalAction, SignalResponse, SignalSet};
 pub use syscall::Syscall;
 pub use wait::WaitStatus;

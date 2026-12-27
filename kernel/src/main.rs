@@ -248,7 +248,6 @@ fn kernel_main(
 
     sched::init();
     ipc::pipe::init();
-    ipc::signal::init();
 
     let _ = sched::spawn("idle", idle_task);
 

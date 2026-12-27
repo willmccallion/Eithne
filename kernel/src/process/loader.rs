@@ -1,11 +1,10 @@
 //! Loads programs into address spaces of their own.
 
 use abi::Errno;
-use kernel_core::addr::pages;
 use kernel_core::elf::{Program, Segment};
 
 use crate::arch::paging::{AddressSpace, MapError, PagePermissions};
-use crate::mm::addr::{PAGE_SIZE, VirtAddr};
+use crate::mm::addr::{PAGE_SIZE, VirtAddr, pages};
 use crate::mm::heap_range::HeapRange;
 
 /// A program that is ready to run.

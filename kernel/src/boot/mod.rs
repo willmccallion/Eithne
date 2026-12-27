@@ -4,6 +4,7 @@
 //! is in is part of its type.
 
 mod error;
+mod image;
 mod programs;
 mod screen;
 
@@ -16,17 +17,18 @@ use kernel_core::path::AbsolutePath;
 use uefi::boot::{MemoryType, exit_boot_services};
 use uefi::{Status, entry};
 
-use crate::arch::cpu::halt;
+use crate::arch::cpu::{disable_interrupts, halt};
 use crate::arch::{init_interrupts, paging, serial};
 use crate::drivers::fb::FramebufferInfo;
 use crate::drivers::pci::PciAddress;
 use crate::drivers::{fb, pci, virtio};
-use crate::mm::addr::PhysAddr;
+use crate::mm::addr::{MemoryRegion, PhysAddr};
 use crate::mm::frame;
 use crate::sched::stack::TaskStack;
 use crate::{fs, println, process, sched};
 
 use error::BootError;
+use image::find_image;
 use programs::BootPrograms;
 use screen::find_framebuffer;
 
@@ -41,12 +43,17 @@ struct Machine<Stage> {
 }
 
 /// The firmware is still there, and lends its services.
-struct Firmware;
+struct Firmware {
+    image: MemoryRegion,
+}
 
 /// The kernel has the memory to itself, and a heap.
-struct OwnMemory;
+struct OwnMemory {
+    image: MemoryRegion,
+}
 
-/// The kernel also reaches the memory of devices.
+/// The kernel reaches the memory of devices, and has dropped the firmware's
+/// mappings.
 struct DevicesMapped {
     devices: Vec<PciAddress>,
 }
@@ -87,13 +94,18 @@ impl Machine<Firmware> {
             programs: BootPrograms::read()
                 .map_err(|error| BootError::Firmware("open the boot disk", error))?,
             framebuffer: find_framebuffer(),
-            stage: Firmware,
+            stage: Firmware {
+                image: find_image()
+                    .map_err(|error| BootError::Firmware("find its own image", error))?,
+            },
         })
     }
 
     fn leave_firmware(self) -> Result<Machine<OwnMemory>, BootError> {
         // SAFETY: nothing here refers to the firmware any more.
         let map = unsafe { exit_boot_services(MemoryType::LOADER_DATA) };
+        // The firmware's handlers do not work without its mappings.
+        disable_interrupts();
         // SAFETY: the firmware's tables are still in use, and there are no tasks.
         unsafe { paging::add_direct_map() };
         // SAFETY: the firmware is gone, and the direct map was just added.
@@ -103,21 +115,28 @@ impl Machine<Firmware> {
             "[boot] {} pages of memory are free",
             frame::free_page_count()
         );
-        Ok(self.with_stage(OwnMemory))
+        let image = self.stage.image;
+        Ok(self.with_stage(OwnMemory { image }))
     }
 }
 
 impl Machine<OwnMemory> {
     fn start(self) -> Result<Infallible, BootError> {
-        self.map_devices()?.start_devices().run_first_program()
+        self.replace_mappings()?.start_devices().run_first_program()
     }
 
-    /// The firmware may have put the memory of devices behind all other.
-    fn map_devices(self) -> Result<Machine<DevicesMapped>, BootError> {
+    /// Must run on the kernel's own stack.
+    fn replace_mappings(self) -> Result<Machine<DevicesMapped>, BootError> {
+        // SAFETY: the kernel's stack and heap are in the direct map, interrupts
+        // are off, and there are no tasks at this stage.
+        unsafe { paging::keep_only_image(&self.stage.image) }
+            .map_err(|error| BootError::Kernel("map its own image", Errno::from(error)))?;
+
+        // The firmware may have put the memory of devices behind all other.
         let devices = pci::scan();
         let framebuffer_end = self.framebuffer.as_ref().map(FramebufferInfo::end);
         let end = pci::memory_end(&devices).max(framebuffer_end.unwrap_or(PhysAddr::new(0)));
-        // SAFETY: there are no tasks at this stage.
+        // SAFETY: as above.
         unsafe { paging::extend_direct_map(end) }
             .map_err(|error| BootError::Kernel("map the devices", Errno::from(error)))?;
         Ok(self.with_stage(DevicesMapped { devices }))

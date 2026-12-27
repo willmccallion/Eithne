@@ -1,9 +1,8 @@
 //! The part of a process's memory that `brk` grows and shrinks.
 
 use abi::Errno;
-use kernel_core::addr::pages;
 
-use super::addr::{PAGE_SIZE, VirtAddr};
+use super::addr::{PAGE_SIZE, VirtAddr, pages};
 use crate::arch::paging::{AddressSpace, PagePermissions};
 
 /// A process's heap. It is mapped from `start` to `end`, the program break,

@@ -7,6 +7,8 @@ numbered_enum! {
         Interrupt = 2,
         /// The process ran an invalid instruction.
         IllegalInstruction = 4,
+        /// The process ran a breakpoint or a single step, meant for a debugger.
+        Trap = 5,
         /// An arithmetic error such as a division by zero.
         ArithmeticError = 8,
         /// End the process; it cannot be caught or ignored.
@@ -41,6 +43,12 @@ impl SignalSet {
     #[must_use]
     pub const fn without(self, signal: Signal) -> Self {
         Self(self.0 & !(1 << signal.number()))
+    }
+
+    /// Whether `signal` is in this set.
+    #[must_use]
+    pub const fn contains(self, signal: Signal) -> bool {
+        self.0 & 1 << signal.number() != 0
     }
 
     /// The signals in either set.

@@ -259,6 +259,17 @@ pub fn send_signal_to(tid: TaskId, signal: Signal) -> bool {
     posted
 }
 
+/// Send the current process a signal that it cannot ignore or put off, because
+/// the instruction it is at cannot be completed.
+pub fn force_signal(signal: Signal) {
+    let _ = with_current_task(|task| {
+        if let Some(signals) = task.signals.as_mut() {
+            signals.force(signal);
+        }
+        Ok(())
+    });
+}
+
 /// Send a signal to the current process. Returns `Err(Interrupted)` if the
 /// process has to act on it now, which it does when its system call ends.
 pub fn signal_current(signal: Signal) -> Result<(), Errno> {

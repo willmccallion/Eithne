@@ -2,6 +2,7 @@
 
 mod addresses;
 mod cpu;
+mod faults;
 mod files;
 mod memory;
 mod pipes;
@@ -27,6 +28,7 @@ use cases;
 pub const SUITES: &[&[Case]] = &[
     addresses::CASES,
     cpu::CASES,
+    faults::CASES,
     files::CASES,
     memory::CASES,
     pipes::CASES,

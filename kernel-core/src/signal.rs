@@ -74,6 +74,16 @@ impl SignalState {
         }
     }
 
+    /// Adds a signal that the process has to act on before it can go on. If it
+    /// ignores or blocks the signal, that ends it.
+    pub const fn force(&mut self, signal: Signal) {
+        if self.ignores(signal) || self.blocked.contains(signal) {
+            self.set_action(signal, SignalAction::DEFAULT);
+            self.set_blocked(self.blocked.without(signal));
+        }
+        self.post(signal);
+    }
+
     /// Whether a signal is waiting that is not blocked.
     #[must_use]
     pub const fn has_deliverable(&self) -> bool {
@@ -264,6 +274,38 @@ mod tests {
 
         state.post(Signal::Terminate);
         assert!(!state.has_deliverable());
+    }
+
+    #[test]
+    fn a_forced_signal_reaches_its_handler() {
+        let mut state = state_with_handler(Signal::SegmentationFault);
+        state.force(Signal::SegmentationFault);
+        assert_eq!(
+            called_signal(state.take_next_delivery()),
+            Some(Signal::SegmentationFault)
+        );
+    }
+
+    #[test]
+    fn a_forced_signal_ends_a_process_that_ignores_it() {
+        let mut state = SignalState::new();
+        state.set_action(Signal::SegmentationFault, SignalAction::IGNORE);
+        state.force(Signal::SegmentationFault);
+        assert_eq!(
+            state.take_next_delivery(),
+            Some(Delivery::Terminate(Signal::SegmentationFault))
+        );
+    }
+
+    #[test]
+    fn a_forced_signal_ends_a_process_that_blocks_it() {
+        let mut state = state_with_handler(Signal::SegmentationFault);
+        state.set_blocked(SignalSet::EMPTY.with(Signal::SegmentationFault));
+        state.force(Signal::SegmentationFault);
+        assert_eq!(
+            state.take_next_delivery(),
+            Some(Delivery::Terminate(Signal::SegmentationFault))
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 
+use super::exception::{BREAKPOINT, DOUBLE_FAULT, NMI, handle_exception};
 use super::gdt;
 use super::interrupts::irq_handler;
 use crate::println;
@@ -13,33 +14,8 @@ use crate::sched::check_resched;
 
 const IDT_ENTRIES: usize = 256;
 
-/// CPU exception vectors (0-31) and PIC IRQ base.
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Vector {
-    DivideError = 0,
-    Debug = 1,
-    Nmi = 2,
-    Breakpoint = 3,
-    Overflow = 4,
-    BoundRange = 5,
-    InvalidOpcode = 6,
-    DeviceNotAvail = 7,
-    DoubleFault = 8,
-    // 9 = legacy coprocessor segment overrun
-    InvalidTss = 10,
-    SegmentNotPresent = 11,
-    StackSegment = 12,
-    GeneralProtection = 13,
-    PageFault = 14,
-    // 15 = reserved
-    X87Fp = 16,
-    AlignmentCheck = 17,
-    MachineCheck = 18,
-    SimdFp = 19,
-    // 20 = #VE, 21 = #CP, 28 = #HV, 29 = #VC, 30 = #SX
-}
-
+/// Last vector that the CPU reserves for exceptions.
+const EXCEPTION_END: u8 = 31;
 /// First vector used by PIC IRQs (IRQ0 = timer).
 const IRQ_BASE: u8 = 32;
 /// Last PIC IRQ vector (IRQ15).
@@ -83,19 +59,6 @@ impl IdtEntry {
             _reserved: 0,
         }
     }
-
-    /// Trap gate (type 0xF) — does NOT clear IF. Used for #BP, #OF.
-    const fn trap_gate(handler: u64, selector: u16, ist_index: u8, dpl: u8) -> Self {
-        Self {
-            offset_low: handler as u16,
-            selector,
-            ist: ist_index & 0x7,
-            type_attr: 0x80 | ((dpl & 0x3) << 5) | 0x0F,
-            offset_mid: (handler >> 16) as u16,
-            offset_high: (handler >> 32) as u32,
-            _reserved: 0,
-        }
-    }
 }
 
 /// Full register state on the stack during an interrupt.
@@ -127,6 +90,13 @@ pub struct InterruptFrame {
     pub rflags: u64,
     pub rsp: u64,
     pub ss: u64,
+}
+
+impl InterruptFrame {
+    /// Whether a program was running, and not the kernel.
+    pub const fn is_from_user_mode(&self) -> bool {
+        self.cs == gdt::USER_CS as u64
+    }
 }
 
 /// Generate a stub for vectors where the CPU does NOT push an error code.
@@ -400,27 +370,15 @@ pub fn init() {
     let entries = unsafe { &mut *IDT_STORAGE.entries.get() };
     let stubs = isr_stub_table();
 
-    for i in 0..IDT_ENTRIES {
-        let v = i as u8;
-
-        let ist = match v {
-            v if v == Vector::DoubleFault as u8 => 1, // IST1
-            v if v == Vector::Nmi as u8 => 2,         // IST2
+    for (vector, (entry, stub)) in (0..=u8::MAX).zip(entries.iter_mut().zip(stubs)) {
+        let ist = match vector {
+            DOUBLE_FAULT => 1,
+            NMI => 2,
             _ => 0,
         };
-
-        let dpl: u8 = match v {
-            v if v == Vector::Breakpoint as u8 => 3, // allow int3 from ring 3
-            _ => 0,
-        };
-
-        entries[i] = match v {
-            // Trap gates for #BP and #OF (don't clear IF)
-            v if v == Vector::Breakpoint as u8 || v == Vector::Overflow as u8 => {
-                IdtEntry::trap_gate(stubs[i], gdt::KERNEL_CS, ist, dpl)
-            }
-            _ => IdtEntry::interrupt_gate(stubs[i], gdt::KERNEL_CS, ist, dpl),
-        };
+        // Programs may run `int3`, but not raise any other interrupt.
+        let dpl = if vector == BREAKPOINT { 3 } else { 0 };
+        *entry = IdtEntry::interrupt_gate(stub, gdt::KERNEL_CS, ist, dpl);
     }
 
     let idtr = IdtPointer {
@@ -437,113 +395,10 @@ pub fn init() {
 
 #[unsafe(no_mangle)]
 extern "C" fn interrupt_dispatch(frame: &InterruptFrame) {
-    let v = frame.vector as u8;
-
-    #[allow(clippy::enum_glob_use, clippy::items_after_statements)]
-    use Vector::*;
-    match v {
-        v if v == DivideError as u8 => exception_halt("Divide Error (#DE)", frame),
-        v if v == Debug as u8 => exception_halt("Debug (#DB)", frame),
-        v if v == Nmi as u8 => exception_halt("NMI", frame),
-        v if v == Breakpoint as u8 => {
-            println!("[int] breakpoint at RIP={:#x}", frame.rip);
-        }
-        v if v == Overflow as u8 => {
-            println!("[int] overflow at RIP={:#x}", frame.rip);
-        }
-        v if v == BoundRange as u8 => exception_halt("Bound Range (#BR)", frame),
-        v if v == InvalidOpcode as u8 => exception_halt("Invalid Opcode (#UD)", frame),
-        v if v == DeviceNotAvail as u8 => exception_halt("Device Not Available (#NM)", frame),
-        v if v == DoubleFault as u8 => {
-            panic_dump("Double Fault (#DF)", frame);
-        }
-        v if v == InvalidTss as u8 => exception_halt("Invalid TSS (#TS)", frame),
-        v if v == SegmentNotPresent as u8 => exception_halt("Segment Not Present (#NP)", frame),
-        v if v == StackSegment as u8 => exception_halt("Stack-Segment Fault (#SS)", frame),
-        v if v == GeneralProtection as u8 => {
-            exception_halt("General Protection Fault (#GP)", frame)
-        }
-        v if v == PageFault as u8 => {
-            panic_dump("Page Fault (#PF)", frame);
-        }
-        v if v == X87Fp as u8 => exception_halt("x87 FP Exception (#MF)", frame),
-        v if v == AlignmentCheck as u8 => exception_halt("Alignment Check (#AC)", frame),
-        v if v == MachineCheck as u8 => {
-            panic_dump("Machine Check (#MC)", frame);
-        }
-        v if v == SimdFp as u8 => exception_halt("SIMD FP Exception (#XM)", frame),
-
-        // PIC IRQs
-        IRQ_BASE..=IRQ_END => {
-            irq_handler(v - IRQ_BASE, frame);
-        }
-
-        _ => {
-            println!("[int] unhandled vector {}", frame.vector);
-        }
-    }
-}
-
-fn exception_halt(name: &str, frame: &InterruptFrame) -> ! {
-    panic_dump(name, frame);
-}
-
-/// Print a full register dump and halt.  This is the kernel's equivalent of a
-/// Linux kernel panic / oops — it gives you enough state to diagnose the fault
-/// instead of silently triple-faulting.
-fn panic_dump(name: &str, frame: &InterruptFrame) -> ! {
-    // Read CR2 and CR3 while we still can.
-    let cr2: u64;
-    let cr3: u64;
-    unsafe {
-        asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack));
-        asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
-    }
-
-    println!();
-    println!("========================================");
-    println!("  KERNEL PANIC: {}", name);
-    println!("========================================");
-    println!(
-        "  vector={:#x}  error_code={:#x}",
-        frame.vector, frame.error_code
-    );
-    println!();
-    println!("  RIP={:#018x}  RSP={:#018x}", frame.rip, frame.rsp);
-    println!(
-        "  CS={:#06x}  SS={:#06x}  RFLAGS={:#018x}",
-        frame.cs, frame.ss, frame.rflags
-    );
-    println!("  CR2={:#018x}  CR3={:#018x}", cr2, cr3);
-    println!();
-    println!("  RAX={:#018x}  RBX={:#018x}", frame.rax, frame.rbx);
-    println!("  RCX={:#018x}  RDX={:#018x}", frame.rcx, frame.rdx);
-    println!("  RSI={:#018x}  RDI={:#018x}", frame.rsi, frame.rdi);
-    println!("  RBP={:#018x}  R8 ={:#018x}", frame.rbp, frame.r8);
-    println!("  R9 ={:#018x}  R10={:#018x}", frame.r9, frame.r10);
-    println!("  R11={:#018x}  R12={:#018x}", frame.r11, frame.r12);
-    println!("  R13={:#018x}  R14={:#018x}", frame.r13, frame.r14);
-    println!("  R15={:#018x}", frame.r15);
-
-    // Decode page-fault error code bits.
-    if frame.vector == Vector::PageFault as u64 {
-        let e = frame.error_code;
-        println!();
-        println!(
-            "  #PF flags: P={} W={} U={} RSVD={} I/D={}",
-            e & 1,
-            (e >> 1) & 1,
-            (e >> 2) & 1,
-            (e >> 3) & 1,
-            (e >> 4) & 1,
-        );
-    }
-
-    println!();
-    println!("  --- system halted ---");
-    println!();
-
-    loop {
-        unsafe { asm!("cli; hlt", options(nomem, nostack)) };
+    let vector = frame.vector as u8;
+    match vector {
+        0..=EXCEPTION_END => handle_exception(vector, frame),
+        IRQ_BASE..=IRQ_END => irq_handler(vector - IRQ_BASE, frame),
+        _ => println!("[int] unhandled vector {}", vector),
     }
 }

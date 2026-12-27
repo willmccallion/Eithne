@@ -58,36 +58,18 @@ unimplemented = "deny"
 # Import names at the top of the file instead
 absolute_paths = "deny"
 
-# Style/naming — genuinely noisy for kernel/hardware code
+# Every unsafe operation says why it is allowed
+undocumented_unsafe_blocks    = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# Names such as `PipeReader` say more where they are used than `pipe::Reader`
 module_name_repetitions = "allow"
-similar_names           = "allow"
-unreadable_literal      = "allow"   # hardware masks: 0xFFFF0000, etc.
-many_single_char_names  = "allow"
 
-# Cast allows — kernel arithmetic requires intentional truncation,
-# sign manipulation, and pointer-width casts across the board.
-cast_precision_loss      = "allow"
+# Addresses and sizes go between `u64` and `usize`, which are equal here
 cast_possible_truncation = "allow"
-cast_sign_loss           = "allow"
-cast_possible_wrap       = "allow"
-cast_lossless            = "allow"
 
-# Raw pointer / unsafe allows — this is a kernel
-ptr_as_ptr               = "allow"  # *const/*mut casts are pervasive
-ref_as_ptr               = "allow"  # &T as *const T is idiomatic kernel code
-borrow_as_ptr            = "allow"
-as_ptr_cast_mut          = "allow"
-
-# Docs — backtick enforcement in doc comments
-doc_markdown             = "allow"
-
-# Nursery false positives
-option_if_let_else       = "allow"  # match/if-let is often clearer
-redundant_pub_crate      = "allow"
-
-# Kernel functions can be large
-too_many_lines           = "allow"
-cognitive_complexity     = "allow"
+# A match is often clearer than `map_or_else`
+option_if_let_else = "allow"
 
 [workspace.lints.rustdoc]
 all                      = "deny"

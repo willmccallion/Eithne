@@ -72,7 +72,7 @@ pub fn sys_pipe(args: &[usize; 6]) -> SyscallResult {
             return Err(errno);
         }
     };
-    let stored = UserPtr::new(args[0]).write_all(&[read_fd as i32, write_fd as i32]);
+    let stored = UserPtr::new(args[0]).write_all(&[read_fd as u32, write_fd as u32]);
     if stored.is_err() {
         close(read_fd)?;
         close(write_fd)?;

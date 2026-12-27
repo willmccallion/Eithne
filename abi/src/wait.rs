@@ -2,8 +2,7 @@
 
 use crate::Signal;
 
-const SIGNAL_MASK: i32 = 0x7F;
-const EXIT_CODE_SHIFT: u32 = 8;
+const SIGNAL_MASK: u8 = 0x7F;
 
 /// How a process ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,8 +19,8 @@ impl WaitStatus {
     #[must_use]
     pub const fn to_raw(self) -> i32 {
         match self {
-            Self::Exited(code) => (code as i32) << EXIT_CODE_SHIFT,
-            Self::Signaled(signal) => signal.number() as i32,
+            Self::Exited(code) => i32::from_le_bytes([0, code, 0, 0]),
+            Self::Signaled(signal) => i32::from_le_bytes([signal.number(), 0, 0, 0]),
         }
     }
 
@@ -29,9 +28,10 @@ impl WaitStatus {
     /// number is unknown.
     #[must_use]
     pub const fn from_raw(raw: i32) -> Option<Self> {
-        let signal_number = (raw & SIGNAL_MASK) as u8;
+        let [signal_bits, exit_code, ..] = raw.to_le_bytes();
+        let signal_number = signal_bits & SIGNAL_MASK;
         if signal_number == 0 {
-            return Some(Self::Exited((raw >> EXIT_CODE_SHIFT) as u8));
+            return Some(Self::Exited(exit_code));
         }
         match Signal::from_number(signal_number) {
             Some(signal) => Some(Self::Signaled(signal)),

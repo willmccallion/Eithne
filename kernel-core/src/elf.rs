@@ -243,49 +243,51 @@ mod tests {
     /// relocation.
     fn program_file() -> Vec<u8> {
         let mut file = vec![0; FILE_SIZE];
-        file[..IDENTITY.len()].copy_from_slice(IDENTITY);
-        put(
-            &mut file,
-            file_header::KIND,
-            &POSITION_INDEPENDENT.to_le_bytes(),
-        );
-        put(&mut file, file_header::MACHINE, &X86_64.to_le_bytes());
-        put_u64(&mut file, file_header::ENTRY_POINT, BASE);
-        put_u64(&mut file, file_header::SEGMENT_TABLE, HEADERS as u64);
-        file[file_header::SEGMENT_HEADER_SIZE] = segment_header::SIZE as u8;
-        file[file_header::SEGMENT_COUNT] = 2;
-
-        file[LOADED + segment_header::KIND] = SEGMENT_LOADED as u8;
-        file[LOADED + segment_header::FLAGS] = FLAG_WRITABLE as u8;
-        put_u64(&mut file, LOADED + segment_header::ADDRESS, BASE);
-        put_u64(
-            &mut file,
-            LOADED + segment_header::FILE_SIZE,
-            FILE_SIZE as u64,
-        );
-        put_u64(&mut file, LOADED + segment_header::MEMORY_SIZE, MEMORY_SIZE);
-
-        file[DYNAMIC + segment_header::KIND] = SEGMENT_DYNAMIC as u8;
-        put_u64(
-            &mut file,
-            DYNAMIC + segment_header::FILE_OFFSET,
-            DYNAMIC_ENTRIES as u64,
-        );
-        put_u64(
-            &mut file,
-            DYNAMIC + segment_header::FILE_SIZE,
-            3 * DYNAMIC_ENTRY_SIZE as u64,
-        );
-
-        put_u64(&mut file, DYNAMIC_ENTRIES, TAG_RELOCATIONS);
-        put_u64(&mut file, DYNAMIC_ENTRIES + 8, BASE + RELOCATIONS as u64);
-        put_u64(&mut file, DYNAMIC_ENTRIES + 16, TAG_RELOCATIONS_SIZE);
-        put_u64(&mut file, DYNAMIC_ENTRIES + 24, RELOCATION_SIZE as u64);
-
-        put_u64(&mut file, RELOCATIONS, RELOCATED);
-        put_u64(&mut file, RELOCATIONS + 8, RELOCATION_RELATIVE.into());
-        put_u64(&mut file, RELOCATIONS + 16, TARGET);
+        put_file_header(&mut file);
+        put_loaded_segment(&mut file[LOADED..]);
+        put_dynamic_segment(&mut file[DYNAMIC..]);
+        put_dynamic_entries(&mut file[DYNAMIC_ENTRIES..]);
+        put_relocation(&mut file[RELOCATIONS..]);
         file
+    }
+
+    fn put_file_header(header: &mut [u8]) {
+        let kind = POSITION_INDEPENDENT.to_le_bytes();
+        put(header, 0, IDENTITY);
+        put(header, file_header::KIND, &kind);
+        put(header, file_header::MACHINE, &X86_64.to_le_bytes());
+        put_u64(header, file_header::ENTRY_POINT, BASE);
+        put_u64(header, file_header::SEGMENT_TABLE, HEADERS as u64);
+        header[file_header::SEGMENT_HEADER_SIZE] = segment_header::SIZE as u8;
+        header[file_header::SEGMENT_COUNT] = 2;
+    }
+
+    fn put_loaded_segment(header: &mut [u8]) {
+        header[segment_header::KIND] = SEGMENT_LOADED as u8;
+        header[segment_header::FLAGS] = FLAG_WRITABLE as u8;
+        put_u64(header, segment_header::ADDRESS, BASE);
+        put_u64(header, segment_header::FILE_SIZE, FILE_SIZE as u64);
+        put_u64(header, segment_header::MEMORY_SIZE, MEMORY_SIZE);
+    }
+
+    fn put_dynamic_segment(header: &mut [u8]) {
+        let size = 3 * DYNAMIC_ENTRY_SIZE as u64;
+        header[segment_header::KIND] = SEGMENT_DYNAMIC as u8;
+        put_u64(header, segment_header::FILE_OFFSET, DYNAMIC_ENTRIES as u64);
+        put_u64(header, segment_header::FILE_SIZE, size);
+    }
+
+    fn put_dynamic_entries(entries: &mut [u8]) {
+        put_u64(entries, 0, TAG_RELOCATIONS);
+        put_u64(entries, 8, BASE + RELOCATIONS as u64);
+        put_u64(entries, 16, TAG_RELOCATIONS_SIZE);
+        put_u64(entries, 24, RELOCATION_SIZE as u64);
+    }
+
+    fn put_relocation(relocation: &mut [u8]) {
+        put_u64(relocation, 0, RELOCATED);
+        put_u64(relocation, 8, RELOCATION_RELATIVE.into());
+        put_u64(relocation, 16, TARGET);
     }
 
     fn put(file: &mut [u8], offset: usize, bytes: &[u8]) {

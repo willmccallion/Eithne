@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn errors_are_encoded_as_negative_numbers() {
-        assert_eq!(encode_result(Err(Errno::Interrupted)) as isize, -4);
+        assert_eq!(encode_result(Err(Errno::Interrupted)).cast_signed(), -4);
     }
 
     #[test]

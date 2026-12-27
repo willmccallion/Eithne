@@ -104,7 +104,7 @@ pub fn qemu(image: Image, disk: Disk) -> Result<Command, TaskError> {
     Ok(command)
 }
 
-pub(crate) fn firmware() -> Result<String, TaskError> {
+pub fn firmware() -> Result<String, TaskError> {
     env::var(FIRMWARE_VARIABLE).map_err(|_| TaskError::MissingFirmware {
         variable: FIRMWARE_VARIABLE,
     })

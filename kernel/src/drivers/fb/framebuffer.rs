@@ -38,9 +38,7 @@ pub struct Color {
 }
 
 impl Color {
-    /// The color with a number like `0xRRGGBB`.
-    pub const fn from_hex(rgb: u32) -> Self {
-        let [_, red, green, blue] = rgb.to_be_bytes();
+    pub const fn new(red: u8, green: u8, blue: u8) -> Self {
         Self { red, green, blue }
     }
 }

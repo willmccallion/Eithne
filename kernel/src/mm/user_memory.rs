@@ -199,6 +199,8 @@ unsafe impl FromUser for SignalAction {}
 // SAFETY: integers have no padding.
 unsafe impl ToUser for i32 {}
 // SAFETY: as above.
+unsafe impl ToUser for u32 {}
+// SAFETY: as above.
 unsafe impl ToUser for SignalSet {}
 // SAFETY: its fields fill it, including a reserved one at the end.
 unsafe impl ToUser for SignalAction {}

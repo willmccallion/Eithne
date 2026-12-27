@@ -13,8 +13,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use abi::Errno;
 
+use crate::arch::x86_64::paging::load_page_tables;
+use crate::fs::vfs;
+use crate::ipc::pipe::pipe_close;
 use crate::sync::{InterruptGuard, IrqSpinlock, Once};
 use context::yield_now;
+use fd::FdKind;
 use process::Task;
 use round_robin::{PendingSwitch, RoundRobinScheduler};
 
@@ -130,10 +134,6 @@ fn switch_task(prepare: impl FnOnce(&mut RoundRobinScheduler) -> bool) {
     }
 }
 
-/// The TaskId of the first user process (init). Orphaned children are
-/// reparented here.
-const INIT_TASK_ID: TaskId = TaskId(2);
-
 /// TaskId of the currently running task.
 pub fn current_task_id() -> Option<TaskId> {
     let sched = SCHEDULER.get()?;
@@ -166,71 +166,30 @@ pub fn alloc_id() -> Option<TaskId> {
     Some(sched.lock().alloc_id())
 }
 
-/// Mark the current task as Dead with the given exit code and yield.
-///
-/// Encodes the exit code as a standard Unix wait status `(code & 0xFF) << 8`,
-/// drains file descriptors (so pipe refcounts are decremented while we can
-/// still safely call into the pipe subsystem), reparents children to init,
-/// wakes the parent if blocked, then yields.  Does not return.
-pub fn exit_current_with_code(code: i32) -> ! {
-    use crate::sched::fd::FdKind;
+/// End the current task and leave `wait_status` for its parent.
+pub fn exit_current(wait_status: i32) -> ! {
+    // The task has to be alive for this, because it can be preempted here.
+    close_all_files();
 
-    /// Standard Unix encoding: normal exit status = `(code & 0xFF) << 8`.
-    const EXIT_STATUS_SHIFT: i32 = 8;
-    const EXIT_CODE_MASK: i32 = 0xFF;
+    switch_task(|sched| {
+        sched.end_current(wait_status);
+        true
+    });
+    // The idle task is always ready to take over, so this is never reached.
+    crate::arch::halt()
+}
 
-    let status = (code & EXIT_CODE_MASK) << EXIT_STATUS_SHIFT;
-
-    // Phase 1: Under the scheduler lock, drain all fds and mark the task Dead.
-    let fds_to_close = {
-        // Panic is acceptable: this is only called after scheduler init.
-        #[allow(clippy::expect_used)]
-        let sched = SCHEDULER.get().expect("scheduler not init");
-        let mut guard = sched.lock();
-
-        // Drain all open fds so we can close them outside the lock.
-        let fds = guard
-            .current_task_mut()
-            .and_then(|t| t.fd_table.as_mut())
-            .map(fd::FdTable::drain_all)
-            .unwrap_or_default();
-
-        // Record exit status.
-        guard.kill_current_with_status(status);
-
-        // Reparent all children to init.
-        if let Some(my_id) = guard.current_id() {
-            guard.reparent_children(my_id, INIT_TASK_ID);
-        }
-
-        // Send SIGCHLD to the parent and wake it.
-        if let Some(parent_id) = guard.current_parent() {
-            let _ = crate::ipc::signal::send_signal_locked(
-                &mut guard,
-                parent_id,
-                crate::ipc::signal::SIGCHLD,
-            );
-            let _ = guard.wake_task(parent_id);
-        }
-
-        fds
-    };
-    // Scheduler lock is dropped.
-
-    // Phase 2: Close each fd outside the scheduler lock. Pipe closes may
-    // wake blocked readers/writers (which acquires the scheduler lock).
-    for kind in fds_to_close {
-        match kind {
-            FdKind::Pipe(h) => crate::ipc::pipe::pipe_close(h),
-            FdKind::Vfs(h) => {
-                let _ = crate::fs::vfs::close(h);
+/// Close every file the current task has open.
+fn close_all_files() {
+    let open_files = with_current_fd_table(|table| Ok(table.drain_all())).unwrap_or_default();
+    // Closing a pipe wakes tasks, which needs the scheduler lock to be free.
+    for file in open_files {
+        match file {
+            FdKind::Pipe(handle) => pipe_close(handle),
+            FdKind::Vfs(handle) => {
+                let _ = vfs::close(handle);
             }
         }
-    }
-
-    yield_cpu();
-    loop {
-        crate::arch::halt_once();
     }
 }
 
@@ -334,10 +293,7 @@ pub fn yield_cpu() {
 /// Must be called with interrupts off, right before resuming the task.
 fn activate_task(switch: &PendingSwitch) {
     crate::arch::set_syscall_stack(switch.new_kstack_top);
-
-    if switch.new_cr3 != 0 {
-        unsafe {
-            core::arch::asm!("mov cr3, {}", in(reg) switch.new_cr3, options(nostack));
-        }
-    }
+    // SAFETY: the tables belong to the incoming task, which is alive, or are
+    // the kernel's own. Both map the kernel.
+    unsafe { load_page_tables(switch.new_cr3) };
 }

@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use core::sync::atomic::Ordering;
 
-use abi::{DirEntry, Errno, FileType, OpenFlags, Stat, Syscall, SyscallResult};
+use abi::{DirEntry, Errno, FileType, OpenFlags, Stat, Syscall, SyscallResult, WaitStatus};
 
 use crate::mm::traits::PageMapper;
 use crate::sched::fd::FdKind;
@@ -402,8 +402,8 @@ fn sys_readdir(args: &[usize; 6]) -> SyscallResult {
 
 /// `sys_exit(code)`
 fn sys_exit(args: &[usize; 6]) -> SyscallResult {
-    let code = args[0] as i32;
-    crate::sched::exit_current_with_code(code);
+    let status = WaitStatus::Exited(args[0] as u8);
+    crate::sched::exit_current(status.to_raw());
 }
 
 /// `sys_getpid() -> pid`

@@ -11,6 +11,8 @@ numbered_enum! {
         Interrupted = 4,
         /// A device or an internal invariant failed.
         Io = 5,
+        /// A program's arguments do not fit on its stack.
+        ArgumentsTooLong = 7,
         /// The file is not a program this kernel can run.
         NotExecutable = 8,
         /// The caller has no matching child process.

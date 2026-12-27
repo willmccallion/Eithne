@@ -8,6 +8,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod addr;
+pub mod arguments;
 pub mod buddy;
 pub mod elf;
 pub mod input;

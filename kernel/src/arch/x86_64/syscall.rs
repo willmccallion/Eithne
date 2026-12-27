@@ -11,9 +11,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
-use core::ptr;
 
 use abi::{Errno, OpenFlags, Syscall, SyscallResult, encode_result};
+use kernel_core::arguments::{ArgumentBlock, space_for};
 use kernel_core::signal::SignalState;
 
 use super::gdt::{KERNEL_CS, SYSRET_SELECTOR_BASE, USER_CS, USER_DS, set_rsp0};
@@ -21,13 +21,14 @@ use super::paging::load_page_tables;
 use crate::fs::vfs;
 use crate::ipc::pipe::pipe_close;
 use crate::ipc::signal::{deliver_pending_signal, return_from_handler};
+use crate::loader::{self, LoadedProgram};
 use crate::mm::layout::USER_SPACE_END;
 use crate::mm::user_memory::{UserPtr, read_c_string};
 use crate::sched::context::{InterruptFrame, TaskStack};
 use crate::sched::fd::{FdKind, FdTable};
 use crate::sched::process::{Task, TaskState};
 use crate::syscall::dispatch::{copy_path_from_user, dispatch};
-use crate::{loader, println, sched};
+use crate::{println, sched};
 
 // MSR addresses
 const MSR_STAR: u32 = 0xC000_0081;
@@ -238,7 +239,7 @@ pub fn set_syscall_stack(rsp_top: u64) {
 
 /// Register state saved on the kernel stack by `syscall_entry`.
 /// Layout must match the push sequence above exactly.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub struct SyscallFrame {
     pub r15: u64,
@@ -402,87 +403,59 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
     Ok(child_id.0 as usize)
 }
 
-/// Maximum number of arguments passed to exec.
-const ARGV_MAX: usize = 64;
+/// How much of a program's stack its arguments can take up.
+const ARGUMENTS_MAX: usize = loader::STACK_SIZE / 2;
 
-/// Copy a NULL-terminated argv array from user space.
-///
-/// Each entry is a pointer to a NUL-terminated C string. The array itself
-/// is terminated by a NULL pointer. Returns an empty Vec if `argv` is 0.
-fn copy_argv_from_user(argv: usize) -> Result<Vec<Vec<u8>>, Errno> {
-    let Some(entries) = UserPtr::<usize>::optional(argv) else {
-        return Ok(Vec::new());
+/// Copy the texts that an array of pointers in the program's memory leads to.
+/// The array ends with a null pointer; without an array, there are no texts.
+fn copy_arguments(array: usize) -> Result<Vec<Vec<u8>>, Errno> {
+    let mut arguments = Vec::new();
+    let Some(pointers) = UserPtr::<usize>::optional(array) else {
+        return Ok(arguments);
     };
-    let mut args = Vec::new();
-    for index in 0..ARGV_MAX {
-        let text = entries.nth(index).read()?;
+    let mut space = 0;
+    loop {
+        let text = pointers.nth(arguments.len()).read()?;
         if text == 0 {
-            break;
+            return Ok(arguments);
         }
-        args.push(read_c_string(text)?);
+        let argument = read_c_string(text).map_err(|errno| match errno {
+            Errno::NameTooLong => Errno::ArgumentsTooLong,
+            other => other,
+        })?;
+        space += space_for(&argument);
+        if space > ARGUMENTS_MAX {
+            return Err(Errno::ArgumentsTooLong);
+        }
+        arguments.push(argument);
     }
-    Ok(args)
 }
 
-/// Marshal argv strings onto the user stack and return (new_rsp, argc, argv_ptr).
-///
-/// Layout (growing downward from stack_top):
-///   [string bytes: "prog\0", "arg1\0", ...]
-///   [padding to 8-byte alignment]
-///   [argv[0] ptr] [argv[1] ptr] ... [NULL ptr]
-///   [16-byte alignment padding]  <-- new RSP
-fn marshal_argv_on_stack(stack_top: u64, args: &[Vec<u8>]) -> (u64, usize, u64) {
-    if args.is_empty() {
-        return (stack_top, 0, 0);
-    }
-
-    let argc = args.len();
-    let mut sp = stack_top;
-
-    let mut string_addrs = [0u64; ARGV_MAX];
-    for (i, bytes) in args.iter().enumerate() {
-        let len = bytes.len() + 1; // +1 for NUL
-        sp -= len as u64;
-        let dst = sp as *mut u8;
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
-            *dst.add(bytes.len()) = 0; // NUL terminator
-        }
-        string_addrs[i] = sp;
-    }
-
-    sp &= !7;
-
-    // The pointer array ends with a null pointer.
-    let ptrs_size = ((argc + 1) * 8) as u64;
-    sp -= ptrs_size;
-    // Align to 16 bytes (ABI requirement for RSP).
-    sp &= !15;
-
-    let argv_ptr = sp;
-    let arr = sp as *mut u64;
-    for (i, &addr) in string_addrs[..argc].iter().enumerate() {
-        unsafe {
-            *arr.add(i) = addr;
-        }
-    }
-    unsafe {
-        *arr.add(argc) = 0;
-    } // NULL terminator
-
-    (sp, argc, argv_ptr)
-}
-
+/// Replace the running program. If this fails, that program goes on.
 fn exec(frame: &mut SyscallFrame) -> SyscallResult {
-    let path_ptr = frame.rdi as usize;
-    let argv_ptr = frame.rsi as usize;
+    let path = copy_path_from_user(frame.rdi as usize)?;
+    let arguments = copy_arguments(frame.rsi as usize)?;
+    let mut program = loader::load(&read_file(&path)?)?;
+    let block = ArgumentBlock::new(&arguments, program.stack_top);
+    program.memory.write(block.start, &block.bytes)?;
 
-    let path = copy_path_from_user(path_ptr)?;
-    let argv = copy_argv_from_user(argv_ptr)?;
+    let first_frame = SyscallFrame {
+        rip: program.entry_point.as_u64(),
+        rsp: block.start.as_u64(),
+        rdi: arguments.len() as u64,
+        rsi: block.start.as_u64(),
+        rflags: USER_RFLAGS,
+        cs: USER_CS.into(),
+        ss: USER_DS.into(),
+        ..SyscallFrame::default()
+    };
+    switch_program(program)?;
+    *frame = first_frame;
+    Ok(0)
+}
 
-    let file_data = read_file_from_vfs(path.as_str())?;
-    let loaded = loader::load(&file_data)?;
-
+/// Give the current task the memory of a new program.
+fn switch_program(program: LoadedProgram) -> Result<(), Errno> {
     // Close close-on-exec FDs and swap address space.
     // Extract cloexec FdKinds under the scheduler lock, then close them
     // outside to avoid lock ordering issues (pipe_close may wake tasks).
@@ -494,10 +467,10 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
         };
 
         // SAFETY: the task owns the tables from here on, and they map the kernel.
-        unsafe { load_page_tables(loaded.memory.cr3()) };
-        task.aspace = Some(loaded.memory);
+        unsafe { load_page_tables(program.memory.cr3()) };
+        task.aspace = Some(program.memory);
 
-        task.heap = Some(loaded.heap);
+        task.heap = Some(program.heap);
 
         if let Some(signals) = task.signals.as_mut() {
             signals.forget_handlers();
@@ -516,53 +489,16 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
             }
         }
     }
-
-    // Marshal argv onto the new user stack (address space is now active).
-    let (new_rsp, argc, argv_user_ptr) = marshal_argv_on_stack(loaded.stack_top.as_u64(), &argv);
-
-    // Update the frame to jump to the new entry point.
-    frame.rip = loaded.entry_point.as_u64();
-    frame.rsp = new_rsp;
-    frame.rflags = USER_RFLAGS;
-    frame.cs = USER_CS.into();
-    frame.ss = USER_DS.into();
-    frame.rax = 0;
-    // Clear all GPRs for a clean environment.
-    frame.rbx = 0;
-    frame.rcx = frame.rip; // RCX = RIP for sysret path
-    frame.rdx = 0;
-    frame.rsi = argv_user_ptr;
-    frame.rdi = argc as u64;
-    frame.rbp = 0;
-    frame.r8 = 0;
-    frame.r9 = 0;
-    frame.r10 = 0;
-    frame.r11 = USER_RFLAGS; // R11 = RFLAGS for sysret path
-    frame.r12 = 0;
-    frame.r13 = 0;
-    frame.r14 = 0;
-    frame.r15 = 0;
-    Ok(0)
+    Ok(())
 }
 
-/// Read an entire file into a Vec<u8> via the VFS.
-fn read_file_from_vfs(path: &str) -> Result<Vec<u8>, Errno> {
-    let handle = vfs::open(path, OpenFlags::READ_ONLY)?;
-
-    // Get file size via stat.
-    let stat = vfs::stat(path)?;
-    let size = stat.size as usize;
-
-    let mut data = vec![0u8; size];
-    let mut offset = 0;
-    while offset < size {
-        let n = vfs::read(handle, &mut data[offset..])?;
-        if n == 0 {
-            break;
-        }
-        offset += n;
-    }
-    vfs::close(handle)?;
-
-    Ok(data)
+/// The contents of the file at `path`.
+fn read_file(path: &str) -> Result<Vec<u8>, Errno> {
+    let size = vfs::stat(path)?.size as usize;
+    let mut contents = vec![0; size];
+    let file = vfs::open(path, OpenFlags::READ_ONLY)?;
+    let outcome = vfs::read(file, &mut contents);
+    vfs::close(file)?;
+    contents.truncate(outcome?);
+    Ok(contents)
 }

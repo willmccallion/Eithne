@@ -165,19 +165,12 @@ pub fn parse_bar(addr: PciAddress, bar_index: u8) -> Bar {
         let (base_addr, size) = if is_64bit {
             let offset_hi = 0x10 + (bar_index + 1) * 4;
             let original_hi = config_read32(addr.bus, addr.device, addr.function, offset_hi);
-            config_write32(
-                addr.bus,
-                addr.device,
-                addr.function,
-                offset_hi,
-                0xFFFF_FFFF,
-            );
+            config_write32(addr.bus, addr.device, addr.function, offset_hi, 0xFFFF_FFFF);
             let size_hi = config_read32(addr.bus, addr.device, addr.function, offset_hi);
             config_write32(addr.bus, addr.device, addr.function, offset_hi, original_hi);
 
             let base = base_low | ((original_hi as u64) << 32);
-            let combined_mask =
-                ((size_mask & !0xF) as u64) | ((size_hi as u64) << 32);
+            let combined_mask = ((size_mask & !0xF) as u64) | ((size_hi as u64) << 32);
             let sz = (!combined_mask).wrapping_add(1);
             (base, sz)
         } else {
@@ -204,7 +197,11 @@ fn enumerate() -> Vec<PciDevice> {
                 continue;
             }
             let header_type = config_read8(bus as u8, device, 0, PCI_HEADER_TYPE);
-            let max_func = if header_type & PCI_HEADER_MULTIFUNCTION != 0 { 8 } else { 1 };
+            let max_func = if header_type & PCI_HEADER_MULTIFUNCTION != 0 {
+                8
+            } else {
+                1
+            };
 
             for function in 0..max_func {
                 let vendor = config_read16(bus as u8, device, function, PCI_VENDOR_ID);
@@ -216,7 +213,8 @@ fn enumerate() -> Vec<PciDevice> {
                 let class_code = (class_sub >> 24) as u8;
                 let subclass = (class_sub >> 16) as u8;
                 let prog_if = (class_sub >> 8) as u8;
-                let ht = config_read8(bus as u8, device, function, PCI_HEADER_TYPE) & PCI_HEADER_TYPE_MASK;
+                let ht = config_read8(bus as u8, device, function, PCI_HEADER_TYPE)
+                    & PCI_HEADER_TYPE_MASK;
                 let interrupt_line = config_read8(bus as u8, device, function, PCI_INTERRUPT_LINE);
 
                 let mut bars = [0u32; 6];
@@ -265,10 +263,7 @@ fn enumerate() -> Vec<PciDevice> {
 /// Walk the PCI capability list, calling `f` for each capability.
 ///
 /// `f` receives `(cap_id, cap_offset)` and returns `true` to stop iteration.
-pub fn walk_capabilities(
-    addr: PciAddress,
-    mut f: impl FnMut(u8, u8) -> bool,
-) {
+pub fn walk_capabilities(addr: PciAddress, mut f: impl FnMut(u8, u8) -> bool) {
     // Check if capabilities list is present (Status register bit 4).
     let status = config_read16(addr.bus, addr.device, addr.function, 0x06);
     if status & (1 << 4) == 0 {

@@ -11,8 +11,8 @@ mod pipeline;
 mod redirect;
 
 use dispatch::{dispatch_command, print_prompt};
-use libsys::io::{print, CLR_CYAN, CLR_RESET, LINE_MAX};
-use libsys::syscall::{SigActionUser, SIG_IGN, SIGINT, SIGPIPE, sys_sigaction};
+use libsys::io::{CLR_CYAN, CLR_RESET, LINE_MAX, print};
+use libsys::syscall::{SIG_IGN, SIGINT, SIGPIPE, SigActionUser, sys_sigaction};
 use line::read_line;
 
 #[unsafe(no_mangle)]

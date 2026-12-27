@@ -297,7 +297,10 @@ pub fn deliver_pending_signal(frame: &mut crate::arch::x86_64::syscall::SyscallF
                             let fds = guard
                                 .current_task_mut()
                                 .and_then(|t| t.fd_table.as_mut())
-                                .map_or_else(alloc::vec::Vec::new, crate::sched::fd::FdTable::drain_all);
+                                .map_or_else(
+                                    alloc::vec::Vec::new,
+                                    crate::sched::fd::FdTable::drain_all,
+                                );
 
                             guard.kill_current_with_status(status);
 
@@ -329,7 +332,7 @@ pub fn deliver_pending_signal(frame: &mut crate::arch::x86_64::syscall::SyscallF
 
         match disposition {
             Some(SignalDisposition::None) | None => return,
-            Some(SignalDisposition::Ignored) => {},
+            Some(SignalDisposition::Ignored) => {}
             Some(SignalDisposition::Terminate(fds)) => {
                 // Close fds outside the scheduler lock.
                 for kind in fds {

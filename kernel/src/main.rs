@@ -170,10 +170,14 @@ fn load_esp_binaries() -> EspBinaries {
             continue;
         };
 
-        let Some(mut file) = handle.into_regular_file() else { continue };
+        let Some(mut file) = handle.into_regular_file() else {
+            continue;
+        };
 
         let mut info_buf = AlignedBuf([0u8; 256]);
-        let Ok(info) = file.get_info::<FileInfo>(&mut info_buf.0) else { continue };
+        let Ok(info) = file.get_info::<FileInfo>(&mut info_buf.0) else {
+            continue;
+        };
         let file_size = info.file_size() as usize;
         if file_size == 0 {
             continue;

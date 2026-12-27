@@ -5,11 +5,11 @@
 //! This is the simplest virtqueue format and is supported by all virtio devices.
 
 use core::ptr;
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{Ordering, fence};
 
-use crate::mm::addr::{phys_to_virt, virt_to_phys, PhysAddr, VirtAddr};
+use crate::mm::addr::{PhysAddr, VirtAddr, phys_to_virt, virt_to_phys};
 use crate::mm::frame;
-use crate::mm::page::{pages_to_order, PAGE_SIZE};
+use crate::mm::page::{PAGE_SIZE, pages_to_order};
 
 /// Virtqueue descriptor (16 bytes).
 #[repr(C)]
@@ -216,8 +216,7 @@ impl SplitVirtqueue {
         let ring_idx = (avail_idx % self.size) as usize;
         // SAFETY: avail ring is page-aligned; offset 4 + ring_idx*2 is u16-aligned.
         #[allow(clippy::cast_ptr_alignment)]
-        let ring_entry =
-            unsafe { (self.avail as *mut u8).add(4 + ring_idx * 2) as *mut u16 };
+        let ring_entry = unsafe { (self.avail as *mut u8).add(4 + ring_idx * 2) as *mut u16 };
         unsafe {
             ptr::write_volatile(ring_entry, head);
         }

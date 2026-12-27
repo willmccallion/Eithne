@@ -100,7 +100,9 @@ fn copy_and_resolve_path(ptr: usize) -> Result<String, SyscallError> {
     for component in raw.split('/') {
         match component {
             "" | "." => {}
-            ".." => { let _ = parts.pop(); }
+            ".." => {
+                let _ = parts.pop();
+            }
             c => parts.push(c),
         }
     }

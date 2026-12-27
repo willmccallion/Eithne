@@ -391,7 +391,5 @@ pub fn dealloc_pages(addr: PhysAddr, order: usize) {
 
 /// Return the number of free pages.
 pub fn free_page_count() -> usize {
-    FRAME_ALLOCATOR
-        .get()
-        .map_or(0, |a| a.lock().free_pages)
+    FRAME_ALLOCATOR.get().map_or(0, |a| a.lock().free_pages)
 }

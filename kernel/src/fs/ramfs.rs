@@ -11,7 +11,9 @@ use alloc::vec::Vec;
 
 use crate::sync::IrqSpinlock;
 
-use super::traits::{FileType, OpenFlags, FsError, FileSystem, FileHandle, File, FileStat, DirEntry};
+use super::traits::{
+    DirEntry, File, FileHandle, FileStat, FileSystem, FileType, FsError, OpenFlags,
+};
 
 struct Inode {
     file_type: FileType,

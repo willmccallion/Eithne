@@ -5,11 +5,11 @@
 //! `read_block`/`write_block` through the `BlockDevice` trait.
 
 use core::ptr;
-use core::sync::atomic::{fence, Ordering};
+use core::sync::atomic::{Ordering, fence};
 
 use crate::drivers::pci;
 use crate::drivers::traits::{BlockDevice, Driver, IoError};
-use crate::mm::addr::{phys_to_virt, PhysAddr, VirtAddr};
+use crate::mm::addr::{PhysAddr, VirtAddr, phys_to_virt};
 use crate::mm::frame;
 use crate::sync::{Once, Spinlock};
 
@@ -104,14 +104,17 @@ struct VirtioPciCaps {
 fn resolve_cap_addr(addr: pci::PciAddress, cap_offset: u8) -> (*mut u8, u32) {
     let bar_idx = pci::config_read8(addr.bus, addr.device, addr.function, cap_offset + 4);
     let bar = pci::parse_bar(addr, bar_idx);
-    let pci::Bar::Memory { base_addr: bar_base, .. } = bar else {
+    let pci::Bar::Memory {
+        base_addr: bar_base,
+        ..
+    } = bar
+    else {
         return (ptr::null_mut(), 0);
     };
 
     let cap_bar_offset =
         pci::config_read32(addr.bus, addr.device, addr.function, cap_offset + 8) as u64;
-    let cap_length =
-        pci::config_read32(addr.bus, addr.device, addr.function, cap_offset + 12);
+    let cap_length = pci::config_read32(addr.bus, addr.device, addr.function, cap_offset + 12);
 
     let phys = PhysAddr::new(bar_base + cap_bar_offset);
     let virt = phys_to_virt(phys);
@@ -133,8 +136,7 @@ fn discover_caps(addr: pci::PciAddress) -> Option<VirtioPciCaps> {
             return false;
         }
 
-        let cfg_type =
-            pci::config_read8(addr.bus, addr.device, addr.function, cap_offset + 3);
+        let cfg_type = pci::config_read8(addr.bus, addr.device, addr.function, cap_offset + 3);
 
         match cfg_type {
             VIRTIO_PCI_CAP_COMMON_CFG => {
@@ -145,12 +147,8 @@ fn discover_caps(addr: pci::PciAddress) -> Option<VirtioPciCaps> {
                 let (ptr, _) = resolve_cap_addr(addr, cap_offset);
                 caps.notify_base = ptr;
                 // notify_off_multiplier is at capability offset + 16.
-                caps.notify_off_multiplier = pci::config_read32(
-                    addr.bus,
-                    addr.device,
-                    addr.function,
-                    cap_offset + 16,
-                );
+                caps.notify_off_multiplier =
+                    pci::config_read32(addr.bus, addr.device, addr.function, cap_offset + 16);
             }
             VIRTIO_PCI_CAP_ISR_CFG => {
                 let (ptr, _) = resolve_cap_addr(addr, cap_offset);
@@ -267,11 +265,7 @@ impl VirtioBlkDevice {
         // For writes, copy data to bounce buffer.
         if is_write {
             unsafe {
-                ptr::copy_nonoverlapping(
-                    buf.as_ptr(),
-                    inner.bounce_virt.as_mut_ptr(),
-                    SECTOR_SIZE,
-                );
+                ptr::copy_nonoverlapping(buf.as_ptr(), inner.bounce_virt.as_mut_ptr(), SECTOR_SIZE);
             }
         }
 
@@ -549,7 +543,5 @@ pub fn write_block(lba: u64, buf: &[u8]) -> Result<(), IoError> {
 
 /// Get the capacity in sectors, or 0 if no device.
 pub fn capacity() -> u64 {
-    VIRTIO_BLK
-        .get()
-        .map_or(0, |dev| dev.inner.lock().capacity)
+    VIRTIO_BLK.get().map_or(0, |dev| dev.inner.lock().capacity)
 }

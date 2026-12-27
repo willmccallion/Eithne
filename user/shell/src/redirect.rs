@@ -1,6 +1,8 @@
-use libsys::io::{print_error, LINE_MAX, STDIN, STDOUT};
+use libsys::io::{LINE_MAX, STDIN, STDOUT, print_error};
 use libsys::path::{bytes_to_str, resolve_path};
-use libsys::syscall::{sys_close, sys_dup2, sys_open, O_APPEND, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY};
+use libsys::syscall::{
+    O_APPEND, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, sys_close, sys_dup2, sys_open,
+};
 
 /// Parsed redirection targets for a single command.
 pub struct Redirects {

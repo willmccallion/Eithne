@@ -1,9 +1,8 @@
 //! Line editing and tab completion.
 
 use crate::dispatch::print_prompt;
-use libsys::io::{print, print_bytes, COMMANDS, LINE_MAX, STDIN};
-use libsys::syscall::{sys_read, NEG_EINTR};
-
+use libsys::io::{COMMANDS, LINE_MAX, STDIN, print, print_bytes};
+use libsys::syscall::{NEG_EINTR, sys_read};
 
 /// Backspace (BS).
 const BS: u8 = 0x08;

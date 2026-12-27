@@ -102,9 +102,7 @@ impl RoundRobinScheduler {
                 }
                 self.queue.push_back(prev);
                 // SAFETY: we just pushed, so back_mut() is guaranteed Some.
-                unsafe {
-                    &mut self.queue.back_mut().unwrap_unchecked().saved_rsp as *mut u64
-                }
+                unsafe { &mut self.queue.back_mut().unwrap_unchecked().saved_rsp as *mut u64 }
             }
         } else {
             &mut self.boot_rsp as *mut u64

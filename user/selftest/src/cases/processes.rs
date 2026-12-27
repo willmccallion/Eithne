@@ -3,7 +3,7 @@
 use core::hint::black_box;
 use core::ptr;
 
-use libsys::syscall::{sys_exec, sys_stat, sys_waitpid};
+use libsys::syscall::{sys_exec, sys_sbrk, sys_stat, sys_waitpid};
 use libsys::{Errno, WaitStatus};
 
 use super::{Case, cases};
@@ -16,6 +16,7 @@ pub const CASES: &[Case] = cases![
     exec_passes_arguments,
     exec_of_a_missing_file_fails,
     ended_processes_give_their_memory_back,
+    memory_is_free_once_wait_returns,
     waiting_without_children_fails,
     preemption_after_a_system_call_is_survived,
 ];
@@ -25,6 +26,9 @@ const LONG_LOOP: u64 = 400_000_000;
 
 /// Together these need far more memory than the boot tests' machine has.
 const MANY_PROCESSES: usize = 50;
+
+/// Less memory than any process needs.
+const SMALL_GROWTH: isize = 8 * 4096;
 
 fn exit_code_reaches_the_parent() -> Result<(), Failure> {
     expect(
@@ -78,6 +82,17 @@ fn ended_processes_give_their_memory_back() -> Result<(), Failure> {
         run_write_program()?;
     }
     Ok(())
+}
+
+fn memory_is_free_once_wait_returns() -> Result<(), Failure> {
+    let _ = run_in_child(|| {
+        while !sys_sbrk(SMALL_GROWTH).is_null() {}
+        // The kernel needs a little memory of its own to end the process.
+        let _ = sys_sbrk(-SMALL_GROWTH);
+        0
+    })?;
+    let status = run_in_child(|| 0)?;
+    expect(status == WaitStatus::Exited(0), "another process can run")
 }
 
 fn waiting_without_children_fails() -> Result<(), Failure> {

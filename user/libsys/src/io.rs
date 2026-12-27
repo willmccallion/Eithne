@@ -1,5 +1,7 @@
 //! Console I/O helpers for user-space programs.
 
+use core::fmt;
+
 use crate::syscall::sys_write;
 
 /// Maximum line length for command input buffers.
@@ -29,6 +31,19 @@ pub const COMMANDS: &[&[u8]] = &[
     b"cat", b"cd", b"clear", b"echo", b"exit", b"help", b"kill", b"ls", b"mkdir", b"pwd", b"rm",
     b"stat", b"write",
 ];
+
+/// Standard output as a [`fmt::Write`] target.
+#[derive(Debug)]
+pub struct Stdout;
+
+impl fmt::Write for Stdout {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if sys_write(STDOUT, text.as_bytes()) < 0 {
+            return Err(fmt::Error);
+        }
+        Ok(())
+    }
+}
 
 /// Print a string to stdout.
 pub fn print(s: &str) {

@@ -1,0 +1,54 @@
+//! Types commands into the eithne shell.
+
+use boot_tests::{BootError, Machine};
+
+const TAB: u8 = b'\t';
+const ENTER: u8 = b'\r';
+
+#[test]
+fn ls_lists_the_root_directory() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    assert_eq!(machine.run("ls")?, "bin/\ndev/\netc/\nhome/\ntmp/\nvar/\n");
+    Ok(())
+}
+
+#[test]
+fn pipes_connect_commands() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    assert_eq!(machine.run("echo hello | cat | cat")?, "hello\n");
+    Ok(())
+}
+
+#[test]
+fn redirects_write_append_and_read_files() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    assert_eq!(machine.run("echo one > /tmp/file")?, "");
+    assert_eq!(machine.run("echo two >> /tmp/file")?, "");
+    assert_eq!(machine.run("cat < /tmp/file")?, "one\ntwo\n");
+    Ok(())
+}
+
+#[test]
+fn commands_use_the_working_directory() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    assert_eq!(machine.run("cd /tmp")?, "");
+    assert_eq!(machine.run("mkdir inner")?, "");
+    assert_eq!(machine.run("write inner/note some text")?, "");
+    assert_eq!(machine.run("cat /tmp/inner/note")?, "some text");
+    assert_eq!(machine.run("rm inner/note")?, "");
+    assert_eq!(machine.run("ls inner")?, "");
+    Ok(())
+}
+
+#[test]
+fn tab_completes_a_command_name() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    machine.type_text("ec")?;
+    machine.press(TAB)?;
+    let _completion = machine.read_until("ho ")?;
+    machine.type_text("done")?;
+    machine.press(ENTER)?;
+    let _end_of_line = machine.read_until("\n")?;
+    let _output = machine.read_until("done\n")?;
+    Ok(())
+}

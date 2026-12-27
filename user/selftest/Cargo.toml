@@ -1,0 +1,16 @@
+[package]
+name = "selftest"
+version = "0.1.0"
+edition = "2024"
+description = "eithne self-test program, run as init by the boot tests"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/willmccallion/eithne"
+readme = "../../README.md"
+keywords = ["kernel", "testing", "os"]
+categories = ["os", "no-std"]
+
+[dependencies]
+libsys = { path = "../libsys" }
+
+[lints]
+workspace = true

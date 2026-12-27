@@ -6,6 +6,7 @@ const SIGNAL_MASK: u8 = 0x7F;
 
 /// How a process ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub enum WaitStatus {
     /// It called `exit` with this code.
     Exited(u8),

@@ -3,8 +3,9 @@
 use abi::{Errno, Signal, WaitStatus};
 
 use super::SCHEDULER;
-use super::scheduler::{FIRST_TASK, Scheduler};
-use super::task::TaskId;
+use super::scheduler::Scheduler;
+use super::slot::Slot;
+use super::task::{Running, Task, TaskBody, TaskId};
 use super::wait_queue::WaitQueue;
 
 /// Where parents wait for a child to end.
@@ -39,16 +40,15 @@ pub fn wait_for_child(child: Child) -> Result<(TaskId, WaitStatus), Errno> {
 }
 
 impl Scheduler {
-    /// Leave `status` for the parent of the current task, which is about to
-    /// end, and hand its children to the first process.
-    pub fn announce_end(&mut self, status: WaitStatus) {
-        let Some(task) = self.current() else {
-            return;
-        };
-        let (id, parent) = (task.id, task.process.parent);
+    /// End the task whose turn it is, and leave `status` for its parent. The
+    /// first process takes over its children.
+    pub(super) fn end(&mut self, task: Task<Running>, status: WaitStatus) {
+        let TaskBody { id, process, .. } = task.body();
+        let (id, parent) = (*id, process.parent);
+        self.ended = Some(task.end());
         self.hand_over_children(id);
         if let Some(parent) = parent {
-            self.zombies.push(Zombie { id, parent, status });
+            self.slots[self.turn] = Slot::Zombie(Zombie { id, parent, status });
             let _ = self.send_signal(parent, Signal::ChildExited);
         }
         let _ = self.wake_queue(CHILD_ENDED.id());
@@ -59,30 +59,31 @@ impl Scheduler {
         let heir = self
             .tasks()
             .map(|task| task.id)
-            .find(|&id| id == FIRST_TASK && id != parent);
+            .find(|&id| id == TaskId::FIRST);
         for task in self.tasks() {
             if task.process.parent == Some(parent) {
                 task.process.parent = heir;
             }
         }
-        self.zombies.retain_mut(|zombie| {
-            if zombie.parent != parent {
-                return true;
+        for slot in &mut self.slots {
+            if let Some(orphan) = slot.take_zombie_if(|zombie| zombie.parent == parent)
+                && let Some(parent) = heir
+            {
+                *slot = Slot::Zombie(Zombie { parent, ..orphan });
             }
-            heir.inspect(|&heir| zombie.parent = heir).is_some()
-        });
+        }
     }
 
     /// Collect an ended child of the current task. `None` if it has to wait
     /// for one.
     fn poll_child(&mut self, child: Child) -> Option<Result<(TaskId, WaitStatus), Errno>> {
         let parent = self.current()?.id;
+        let is_wanted = |zombie: &Zombie| zombie.parent == parent && child.includes(zombie.id);
         let ended = self
-            .zombies
-            .iter()
-            .position(|zombie| zombie.parent == parent && child.includes(zombie.id));
-        if let Some(index) = ended {
-            let zombie = self.zombies.swap_remove(index);
+            .slots
+            .iter_mut()
+            .find_map(|slot| slot.take_zombie_if(is_wanted));
+        if let Some(zombie) = ended {
             self.ended = None;
             return Some(Ok((zombie.id, zombie.status)));
         }

@@ -1,6 +1,10 @@
 //! What the scheduler runs, with a type for each state that it can be in.
 
 use alloc::boxed::Box;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use abi::Errno;
+use kernel_core::fallible::try_box;
 
 use super::stack::TaskStack;
 use super::wait_queue::WaitQueueId;
@@ -15,6 +19,16 @@ const TIME_SLICE_TICKS: u32 = 2;
 /// Tells tasks apart. No two tasks ever have the same one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskId(pub u64);
+
+impl TaskId {
+    /// The first process.
+    pub const FIRST: Self = Self(1);
+
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(TaskId::FIRST.0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 /// What a task keeps in every state.
 pub struct TaskBody {
@@ -61,13 +75,18 @@ impl<S> Task<S> {
 
 impl Task<Ready> {
     /// A task that starts with the registers in `first_frame`.
-    pub fn new(id: TaskId, process: Process, stack: TaskStack, first_frame: TrapFrame) -> Self {
+    pub fn new(process: Process, first_frame: TrapFrame) -> Result<Self, Errno> {
+        let stack = TaskStack::allocate().ok_or(Errno::NoMemory)?;
         let rsp = stack.place_frame(first_frame);
-        let body = TaskBody { id, process, stack };
-        Self {
-            body: Box::new(body),
+        let body = try_box(TaskBody {
+            id: TaskId::next(),
+            process,
+            stack,
+        })?;
+        Ok(Self {
+            body,
             state: Ready { rsp },
-        }
+        })
     }
 
     /// Give the task the CPU, except for the registers. Returns the RSP to

@@ -1,2 +1,5 @@
 allow-expect-in-tests = true
 allow-unwrap-in-tests = true
+cognitive-complexity-threshold = 10
+doc-valid-idents = ["..", "x86_64"]
+too-many-lines-threshold = 30

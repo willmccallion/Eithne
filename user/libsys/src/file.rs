@@ -94,7 +94,7 @@ pub fn sys_dup2(old: Fd, new: Fd) -> Result<Fd, Errno> {
 ///
 /// Fails if there is no space for two more descriptors.
 pub fn sys_pipe() -> Result<Pipe, Errno> {
-    let mut ends = [0_i32; 2];
+    let mut ends = [0_u32; 2];
     let arguments = [ends.as_mut_ptr().expose_provenance(), 0, 0];
     // SAFETY: the kernel only writes to `ends`.
     let _ = unsafe { syscall(Syscall::Pipe, arguments) }?;

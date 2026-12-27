@@ -90,9 +90,16 @@ impl Terminal {
 
     /// Takes the next byte of text, and calls `draw` with what it changes.
     pub fn write(&mut self, byte: u8, mut draw: impl FnMut(Change)) {
-        let Some(command) = self.parser.push(byte) else {
-            return;
-        };
+        if let Some(command) = self.parser.push(byte) {
+            self.run(command, &mut draw);
+        }
+        if self.cursor.row == self.rows {
+            draw(Change::ScrollUp(self.style.background));
+            self.cursor.row -= 1;
+        }
+    }
+
+    fn run(&mut self, command: Command, draw: &mut impl FnMut(Change)) {
         match command {
             Command::Print(character) => {
                 draw(Change::Character(
@@ -116,10 +123,6 @@ impl Terminal {
                     column: column.min(self.columns - 1),
                 }
             }
-        }
-        if self.cursor.row == self.rows {
-            draw(Change::ScrollUp(self.style.background));
-            self.cursor.row -= 1;
         }
     }
 

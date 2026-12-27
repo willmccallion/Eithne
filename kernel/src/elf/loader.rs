@@ -5,9 +5,7 @@
 //! the kernel identity map.
 
 use crate::arch::x86_64::paging::KernelAddressSpace;
-use crate::mm::addr::PAGE_SIZE;
-use crate::mm::addr::{PhysAddr, VirtAddr, phys_to_virt};
-use crate::mm::frame;
+use crate::mm::addr::{PAGE_SIZE, VirtAddr, phys_to_virt};
 use crate::mm::traits::{PageFlags, PageMapper};
 
 use super::parser::{Elf64Info, Elf64Phdr, PF_W, PF_X, R_X86_64_RELATIVE};
@@ -16,7 +14,6 @@ use super::parser::{Elf64Info, Elf64Phdr, PF_W, PF_X, R_X86_64_RELATIVE};
 pub enum ElfLoadError {
     Parse(super::parser::ElfParseError),
     NoFreeUserSlot,
-    FrameAlloc,
     Map(crate::mm::traits::MapError),
     BadSegmentData,
     Relocation,
@@ -85,14 +82,8 @@ pub fn load_elf(elf: &Elf64Info<'_>) -> Result<LoadedElf, ElfLoadError> {
     let stack_top = user_base + USER_STACK_OFFSET;
     let stack_bottom = stack_top - (USER_STACK_PAGES * PAGE_SIZE) as u64;
     for i in 0..USER_STACK_PAGES {
-        let page_virt = stack_bottom + (i * PAGE_SIZE) as u64;
-        let page_phys = frame::alloc_frame().ok_or(ElfLoadError::FrameAlloc)?;
-        // Zero the stack page.
-        unsafe {
-            let dst = phys_to_virt(page_phys).as_mut_ptr::<u8>();
-            core::ptr::write_bytes(dst, 0, PAGE_SIZE);
-        }
-        aspace.map(VirtAddr::new(page_virt), page_phys, PageFlags::USER_RW)?;
+        let page_virt = VirtAddr::new(stack_bottom + (i * PAGE_SIZE) as u64);
+        let _ = aspace.map_zeroed_page(page_virt, PageFlags::USER_RW)?;
     }
 
     let entry_point = elf.entry_point() + reloc_offset;
@@ -141,25 +132,14 @@ fn map_segment(
     let mut file_copied = 0usize;
 
     for page_idx in 0..total_pages {
-        let page_virt = aligned_start + (page_idx * PAGE_SIZE) as u64;
+        let page_virt = VirtAddr::new(aligned_start + (page_idx * PAGE_SIZE) as u64);
 
-        // Check if this page was already mapped by a previous segment.
-        let (page_ptr, already_mapped) =
-            if let Some(existing_phys) = aspace.translate(VirtAddr::new(page_virt)) {
-                // Page already mapped — reuse the existing frame.
-                let phys_page = PhysAddr::new(existing_phys.as_u64() & !(PAGE_SIZE as u64 - 1));
-                (phys_to_virt(phys_page).as_mut_ptr::<u8>(), true)
-            } else {
-                // Allocate a new frame and zero it.
-                let page_phys = frame::alloc_frame().ok_or(ElfLoadError::FrameAlloc)?;
-                let ptr = phys_to_virt(page_phys).as_mut_ptr::<u8>();
-                unsafe {
-                    core::ptr::write_bytes(ptr, 0, PAGE_SIZE);
-                }
-                aspace.map(VirtAddr::new(page_virt), page_phys, flags)?;
-                (ptr, false)
-            };
-        let _ = already_mapped;
+        // Segments can share a page, which the first of them has mapped.
+        let page = match aspace.translate(page_virt) {
+            Some(shared_page) => shared_page,
+            None => aspace.map_zeroed_page(page_virt, flags)?,
+        };
+        let page_ptr = phys_to_virt(page).as_mut_ptr::<u8>();
 
         // Copy file data into this page.
         if file_copied < filesz {

@@ -6,15 +6,18 @@ mod fork;
 pub mod loader;
 pub mod signal;
 
+use alloc::sync::Arc;
+
 use abi::Errno;
+use kernel_core::fd_table::FdTable;
 use kernel_core::path::AbsolutePath;
 use kernel_core::signal::SignalState;
 
 use crate::arch::paging::AddressSpace;
 use crate::arch::trap_frame::TrapFrame;
+use crate::fs::OpenFile;
 use crate::mm::heap_range::HeapRange;
 use crate::println;
-use crate::sched::fd::FdTable;
 use crate::sched::stack::TaskStack;
 use crate::sched::{self, TaskId};
 
@@ -27,7 +30,7 @@ pub struct Process {
     pub memory: AddressSpace,
     /// The memory that brk manages.
     pub heap: HeapRange,
-    pub files: FdTable,
+    pub files: FdTable<OpenFile>,
     pub signals: SignalState,
     pub working_directory: AbsolutePath,
     /// `None` for the first process.
@@ -45,13 +48,24 @@ pub fn start_first(file: &[u8]) -> Result<TaskId, Errno> {
     let process = Process {
         memory: program.memory,
         heap: program.heap,
-        files: FdTable::new_with_stdio(),
+        files: standard_streams()?,
         signals: SignalState::new(),
         working_directory: AbsolutePath::root(),
         parent: None,
     };
     let stack = TaskStack::allocate().ok_or(Errno::NoMemory)?;
     Ok(sched::spawn(process, stack, first_frame))
+}
+
+/// The console as standard input, output and error.
+fn standard_streams() -> Result<FdTable<OpenFile>, Errno> {
+    const STREAM_COUNT: usize = 3;
+    let console = Arc::new(OpenFile::Console);
+    let mut files = FdTable::new();
+    for _ in 0..STREAM_COUNT {
+        let _ = files.insert(Arc::clone(&console))?;
+    }
+    Ok(files)
 }
 
 /// Run `action` on the current process.

@@ -139,24 +139,6 @@ impl Vfs {
         inner.mounts[entry.mount_idx].fs.close(entry.fs_handle)
     }
 
-    fn dup(&self, handle: FileHandle) -> Result<FileHandle, Errno> {
-        let mut inner = self.inner.lock();
-        let entry = inner.open_files.get(&handle.0).ok_or(Errno::NotFound)?;
-        let mount_idx = entry.mount_idx;
-        let new_fs_handle = inner.mounts[mount_idx].fs.dup(entry.fs_handle)?;
-
-        let new_vfs_handle = inner.next_handle;
-        inner.next_handle += 1;
-        let _ = inner.open_files.insert(
-            new_vfs_handle,
-            VfsOpenFile {
-                mount_idx,
-                fs_handle: new_fs_handle,
-            },
-        );
-        Ok(FileHandle(new_vfs_handle))
-    }
-
     fn stat(&self, path: &str) -> Result<Stat, Errno> {
         let inner = self.inner.lock();
         let (_idx, fs, rel_path) = inner.resolve_mount(path)?;
@@ -193,24 +175,30 @@ pub fn init() {
     });
 }
 
-pub fn open(path: &str, flags: OpenFlags) -> Result<FileHandle, Errno> {
-    VFS.get().ok_or(Errno::Io)?.open(path, flags)
+/// An open file in one of the filesystems, closed when dropped.
+pub struct StoredFile(FileHandle);
+
+pub fn open(path: &str, flags: OpenFlags) -> Result<StoredFile, Errno> {
+    let handle = VFS.get().ok_or(Errno::Io)?.open(path, flags)?;
+    Ok(StoredFile(handle))
 }
 
-pub fn read(handle: FileHandle, buf: &mut [u8]) -> Result<usize, Errno> {
-    VFS.get().ok_or(Errno::Io)?.read(handle, buf)
+impl StoredFile {
+    pub fn read(&self, buf: &mut [u8]) -> Result<usize, Errno> {
+        VFS.get().ok_or(Errno::Io)?.read(self.0, buf)
+    }
+
+    pub fn write(&self, buf: &[u8]) -> Result<usize, Errno> {
+        VFS.get().ok_or(Errno::Io)?.write(self.0, buf)
+    }
 }
 
-pub fn write(handle: FileHandle, buf: &[u8]) -> Result<usize, Errno> {
-    VFS.get().ok_or(Errno::Io)?.write(handle, buf)
-}
-
-pub fn close(handle: FileHandle) -> Result<(), Errno> {
-    VFS.get().ok_or(Errno::Io)?.close(handle)
-}
-
-pub fn dup(handle: FileHandle) -> Result<FileHandle, Errno> {
-    VFS.get().ok_or(Errno::Io)?.dup(handle)
+impl Drop for StoredFile {
+    fn drop(&mut self) {
+        if let Some(vfs) = VFS.get() {
+            let _ = vfs.close(self.0);
+        }
+    }
 }
 
 pub fn stat(path: &str) -> Result<Stat, Errno> {

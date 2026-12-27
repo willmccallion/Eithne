@@ -11,6 +11,7 @@ pub mod addr;
 pub mod arguments;
 pub mod buddy;
 pub mod elf;
+pub mod fd_table;
 pub mod input;
 pub mod path;
 pub mod ring_buffer;

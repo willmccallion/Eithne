@@ -8,7 +8,6 @@ mod arch;
 mod console;
 mod drivers;
 mod fs;
-mod ipc;
 mod mm;
 mod panic;
 mod process;
@@ -240,8 +239,6 @@ fn kernel_main(
 
     store_esp_binaries_in_vfs(esp_bins);
 
-    ipc::pipe::init();
-
     // The first program on the boot disk becomes the init process.
     if let Some(ref bin) = esp_bins.entries[0] {
         let phys_addr = bin.ptr.as_ptr() as u64;
@@ -273,22 +270,20 @@ fn store_esp_binaries_in_vfs(bins: &EspBinaries) {
         let virt_ptr = mm::addr::phys_to_virt(mm::addr::PhysAddr::new(phys_addr));
         let elf_data = unsafe { slice::from_raw_parts(virt_ptr.as_ptr::<u8>(), bin.len) };
 
-        let handle = match fs::vfs::open(
+        let file = match fs::vfs::open(
             bin.vfs_path,
             OpenFlags::WRITE_ONLY | OpenFlags::CREATE | OpenFlags::TRUNCATE,
         ) {
-            Ok(h) => h,
+            Ok(file) => file,
             Err(e) => {
                 println!("[init] failed to create {}: {:?}", bin.vfs_path, e);
                 continue;
             }
         };
 
-        match fs::vfs::write(handle, elf_data) {
+        match file.write(elf_data) {
             Ok(n) => println!("[init] wrote {} bytes to {}", n, bin.vfs_path),
             Err(e) => println!("[init] write to {} failed: {:?}", bin.vfs_path, e),
         }
-
-        let _ = fs::vfs::close(handle);
     }
 }

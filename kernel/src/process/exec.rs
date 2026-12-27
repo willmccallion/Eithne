@@ -47,8 +47,7 @@ fn read_file(path: &AbsolutePath) -> Result<Vec<u8>, Errno> {
     let size = vfs::stat(path.as_str())?.size as usize;
     let mut contents = vec![0; size];
     let file = vfs::open(path.as_str(), OpenFlags::READ_ONLY)?;
-    let outcome = vfs::read(file, &mut contents);
-    vfs::close(file)?;
-    contents.truncate(outcome?);
+    let length = file.read(&mut contents)?;
+    contents.truncate(length);
     Ok(contents)
 }

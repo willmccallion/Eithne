@@ -13,7 +13,7 @@ impl Process {
         Ok(Self {
             memory: self.memory.duplicate()?,
             heap: self.heap,
-            files: self.files.clone_table(),
+            files: self.files.clone(),
             signals: self.signals.for_child(),
             working_directory: self.working_directory.clone(),
             parent: Some(id),

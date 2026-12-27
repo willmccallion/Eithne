@@ -26,13 +26,6 @@ pub trait FileSystem {
     /// Close an open file handle.
     fn close(&self, handle: FileHandle) -> Result<(), Errno>;
 
-    /// Duplicate an open file handle.
-    ///
-    /// Creates a new independent handle pointing to the same file with the
-    /// same flags. The new handle has its own cursor position (copied from
-    /// the original at the time of the dup).
-    fn dup(&self, handle: FileHandle) -> Result<FileHandle, Errno>;
-
     /// Get file metadata.
     fn stat(&self, path: &str) -> Result<Stat, Errno>;
 

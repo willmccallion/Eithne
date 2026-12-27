@@ -52,6 +52,13 @@ name = "heap"
 version = "0.1.0"
 
 [[package]]
+name = "init"
+version = "0.1.0"
+dependencies = [
+ "libsys",
+]
+
+[[package]]
 name = "kernel-core"
 version = "0.1.0"
 dependencies = [

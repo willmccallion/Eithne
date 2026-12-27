@@ -8,6 +8,7 @@ members = [
     "kernel",
     "kernel-core",
     "user/heap",
+    "user/init",
     "user/libsys",
     "user/selftest",
     "user/shell",
@@ -28,6 +29,7 @@ default-members = ["abi", "kernel-core", "user/heap", "xtask"]
 exclude = [
     "boot-tests",
     "eithne",
+    "init",
     "libsys",
     "selftest",
     "shell",

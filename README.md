@@ -58,8 +58,9 @@ disk yet.
 | `kernel-core` | The parts of the kernel that do not need the hardware, so their tests run on the host |
 | `user/libsys` | What programs call the kernel with |
 | `user/heap` | The memory allocator of programs, after Doug Lea's malloc |
+| `user/init` | The first program, which starts a new shell when one ends |
 | `user/shell`, `user/bin` | The shell and the other programs |
-| `user/selftest` | A first program that tests the kernel from the outside |
+| `user/selftest` | Another first program, which tests the kernel from the outside |
 | `boot-tests` | Boots eithne in QEMU, and checks what it prints |
 | `xtask` | What `cargo run` runs: builds, boots and checks everything |
 

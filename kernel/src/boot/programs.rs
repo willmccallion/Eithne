@@ -16,16 +16,17 @@ use crate::mm::frame;
 use crate::println;
 
 /// The program to run first.
-pub const FIRST_PROGRAM: &str = "/bin/shell";
+pub const FIRST_PROGRAM: &str = "/bin/init";
 
 /// Where each program is on the boot disk, and where programs find it later.
-const PROGRAMS: [(&CStr16, &str); 8] = [
+const PROGRAMS: [(&CStr16, &str); 9] = [
     (cstr16!(r"\EFI\eithne\init"), FIRST_PROGRAM),
     (cstr16!(r"\EFI\eithne\bin\cat"), "/bin/cat"),
     (cstr16!(r"\EFI\eithne\bin\ls"), "/bin/ls"),
     (cstr16!(r"\EFI\eithne\bin\mkdir"), "/bin/mkdir"),
     (cstr16!(r"\EFI\eithne\bin\poweroff"), "/bin/poweroff"),
     (cstr16!(r"\EFI\eithne\bin\rm"), "/bin/rm"),
+    (cstr16!(r"\EFI\eithne\bin\shell"), "/bin/shell"),
     (cstr16!(r"\EFI\eithne\bin\stat"), "/bin/stat"),
     (cstr16!(r"\EFI\eithne\bin\write"), "/bin/write"),
 ];

@@ -8,6 +8,9 @@ const CTRL_C: u8 = 0x03;
 const ESCAPE: u8 = 0x1B;
 const BACKSPACE: u8 = 0x7F;
 
+/// What a shell prints when it starts.
+const WELCOME: &str = "eithne shell v0.2\n\n";
+
 #[test]
 fn ls_lists_the_root_directory() -> Result<(), BootError> {
     let mut machine = Machine::boot_to_prompt()?;
@@ -111,6 +114,36 @@ fn mistakes_are_explained() -> Result<(), BootError> {
     assert!(machine.run("ls |")?.ends_with(": a command is missing\n"));
     assert!(machine.run("ls >")?.ends_with(": a file name is missing\n"));
     assert_eq!(machine.run("kill me")?, "usage: kill <pid> [sig]\n");
+    Ok(())
+}
+
+#[test]
+fn a_new_shell_follows_one_that_exits() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    assert_eq!(machine.run("cd /tmp")?, "");
+    assert_eq!(machine.run("exit")?, WELCOME);
+    assert_eq!(machine.run("pwd")?, "/\n");
+    Ok(())
+}
+
+#[test]
+fn a_new_shell_follows_one_that_ends_before_its_commands() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    assert_eq!(machine.run("kill 2 9 | cat | cat")?, WELCOME);
+    assert_eq!(machine.run("echo this | cat")?, "this\n");
+    Ok(())
+}
+
+#[test]
+fn a_missing_shell_is_explained() -> Result<(), BootError> {
+    const EXPLANATION: &str = "init: /bin/shell: NotFound\ninit: press a key to try again\n";
+    let mut machine = Machine::boot_to_prompt()?;
+    assert_eq!(machine.run("rm /bin/shell")?, "");
+    machine.type_text("exit")?;
+    machine.press(ENTER)?;
+    let _first_attempt = machine.read_until(EXPLANATION)?;
+    machine.press(ENTER)?;
+    let _second_attempt = machine.read_until(EXPLANATION)?;
     Ok(())
 }
 

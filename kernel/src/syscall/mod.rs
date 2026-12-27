@@ -7,9 +7,9 @@ mod process;
 mod signal;
 
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use abi::{Errno, Syscall, SyscallResult, encode_result};
+use kernel_core::path::AbsolutePath;
 
 use crate::arch::trap_frame::TrapFrame;
 use crate::mm::user_memory::read_c_string;
@@ -55,41 +55,11 @@ fn run(call: Syscall, frame: &mut TrapFrame) -> SyscallResult {
     }
 }
 
-/// Copy a path from user space.
-fn copy_path_from_user(address: usize) -> Result<String, Errno> {
+/// Copy the path at `address`, which may start at the working directory.
+fn read_path(address: usize) -> Result<AbsolutePath, Errno> {
     let path = String::from_utf8(read_c_string(address)?).map_err(|_| Errno::InvalidArgument)?;
     if path.is_empty() {
         return Err(Errno::InvalidArgument);
     }
-    Ok(path)
-}
-
-/// Copy a path from user space and resolve it to an absolute path.
-///
-/// If the path is relative (doesn't start with '/'), it is resolved against
-/// the current task's working directory. Handles "." and ".." components.
-fn copy_and_resolve_path(address: usize) -> Result<String, Errno> {
-    let raw = copy_path_from_user(address)?;
-    if raw.starts_with('/') {
-        return Ok(raw);
-    }
-    let cwd = with_current_process(|process| Ok(process.working_directory.clone()))?;
-    let mut parts: Vec<&str> = cwd.split('/').filter(|s| !s.is_empty()).collect();
-    for component in raw.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => {
-                let _ = parts.pop();
-            }
-            c => parts.push(c),
-        }
-    }
-    let mut resolved = String::from("/");
-    for (i, part) in parts.iter().enumerate() {
-        if i > 0 {
-            resolved.push('/');
-        }
-        resolved.push_str(part);
-    }
-    Ok(resolved)
+    with_current_process(|process| Ok(process.working_directory.join(&path)))
 }

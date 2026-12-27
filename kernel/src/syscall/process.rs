@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use abi::{Errno, SyscallResult, WaitStatus};
 use kernel_core::arguments::space_for;
 
-use super::copy_and_resolve_path;
+use super::read_path;
 use crate::arch::trap_frame::TrapFrame;
 use crate::mm::user_memory::{UserPtr, read_c_string};
 use crate::process::loader::STACK_SIZE;
@@ -25,7 +25,7 @@ pub fn sys_fork(frame: &TrapFrame) -> SyscallResult {
 /// Replaces the running program. If this fails, that program goes on.
 pub fn sys_execve(frame: &mut TrapFrame) -> SyscallResult {
     let [path, argv, ..] = frame.arguments();
-    let path = copy_and_resolve_path(path)?;
+    let path = read_path(path)?;
     *frame = exec(&path, &copy_arguments(argv)?)?;
     Ok(0)
 }

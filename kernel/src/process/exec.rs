@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use abi::{Errno, OpenFlags};
 use kernel_core::arguments::ArgumentBlock;
+use kernel_core::path::AbsolutePath;
 
 use super::loader::{self, LoadedProgram};
 use super::with_current_process;
@@ -14,7 +15,7 @@ use crate::fs::vfs;
 
 /// Give the current process the program at `path`. Returns the registers that
 /// it starts with. If this fails, the old program can go on.
-pub fn exec(path: &str, arguments: &[Vec<u8>]) -> Result<TrapFrame, Errno> {
+pub fn exec(path: &AbsolutePath, arguments: &[Vec<u8>]) -> Result<TrapFrame, Errno> {
     let mut program = loader::load(&read_file(path)?)?;
     let block = ArgumentBlock::new(arguments, program.stack_top);
     program.memory.write(block.start, &block.bytes)?;
@@ -42,10 +43,10 @@ fn switch_program(program: LoadedProgram) -> Result<(), Errno> {
 }
 
 /// The contents of the file at `path`.
-fn read_file(path: &str) -> Result<Vec<u8>, Errno> {
-    let size = vfs::stat(path)?.size as usize;
+fn read_file(path: &AbsolutePath) -> Result<Vec<u8>, Errno> {
+    let size = vfs::stat(path.as_str())?.size as usize;
     let mut contents = vec![0; size];
-    let file = vfs::open(path, OpenFlags::READ_ONLY)?;
+    let file = vfs::open(path.as_str(), OpenFlags::READ_ONLY)?;
     let outcome = vfs::read(file, &mut contents);
     vfs::close(file)?;
     contents.truncate(outcome?);

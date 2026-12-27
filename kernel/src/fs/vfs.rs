@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use crate::sync::{IrqSpinlock, Once};
 
 use super::ramfs::RamFs;
-use super::traits::{FileSystem, FileHandle, FsError, OpenFlags, File, FileStat, DirEntry};
+use super::traits::{DirEntry, File, FileHandle, FileStat, FileSystem, FsError, OpenFlags};
 
 struct MountPoint {
     path: String,

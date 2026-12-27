@@ -4,11 +4,11 @@ use core::cmp::Ordering;
 
 use crate::builtins::{cmd_cd, cmd_clear, cmd_echo, cmd_exit, cmd_help, cmd_kill, cmd_pwd};
 use libsys::io::{
-    print, print_bytes, print_error, CLR_BLUE, CLR_CYAN, CLR_GREEN, CLR_RED, CLR_RESET, LINE_MAX,
+    CLR_BLUE, CLR_CYAN, CLR_GREEN, CLR_RED, CLR_RESET, LINE_MAX, print, print_bytes, print_error,
 };
 use libsys::path::{contains_byte, split_first};
 use libsys::syscall::{
-    sys_exit, sys_fork, sys_sigaction, sys_waitpid, SigActionUser, NEG_EINTR, SIG_DFL, SIGINT,
+    NEG_EINTR, SIG_DFL, SIGINT, SigActionUser, sys_exit, sys_fork, sys_sigaction, sys_waitpid,
 };
 
 use crate::exec::EXEC_FAILURE_EXIT_CODE;

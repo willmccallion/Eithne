@@ -391,8 +391,7 @@ fn do_fork(parent_frame: &SyscallFrame) -> u64 {
 
     // Allocate child kernel stack.
     let kernel_stack_pages = TaskStack::STACK_PAGES;
-    let Some(kstack_phys) =
-        frame::alloc_pages(crate::mm::page::pages_to_order(kernel_stack_pages))
+    let Some(kstack_phys) = frame::alloc_pages(crate::mm::page::pages_to_order(kernel_stack_pages))
     else {
         return ENOMEM.wrapping_neg();
     };

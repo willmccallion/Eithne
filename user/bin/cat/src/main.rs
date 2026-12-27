@@ -3,9 +3,9 @@
 #![no_std]
 #![no_main]
 
-use libsys::io::{print, print_bytes, print_error, STDIN, STDOUT};
+use libsys::io::{STDIN, STDOUT, print, print_bytes, print_error};
 use libsys::path::bytes_to_str;
-use libsys::syscall::{sys_close, sys_exit, sys_open, sys_read, sys_write, O_RDONLY};
+use libsys::syscall::{O_RDONLY, sys_close, sys_exit, sys_open, sys_read, sys_write};
 
 /// Extract the argument at `index` from the argv array.
 const unsafe fn get_arg(argv: *const *const u8, index: usize) -> Option<&'static [u8]> {

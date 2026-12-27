@@ -274,12 +274,10 @@ pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), crate::syscall::trai
         }
 
         // After waking: check if we were woken by a signal.
-        let has_signal = SCHEDULER
-            .get()
-            .is_some_and(|s| {
-                let mut guard = s.lock();
-                crate::ipc::signal::has_pending_signal_locked(&mut guard)
-            });
+        let has_signal = SCHEDULER.get().is_some_and(|s| {
+            let mut guard = s.lock();
+            crate::ipc::signal::has_pending_signal_locked(&mut guard)
+        });
         if has_signal {
             return Err(SyscallError::Interrupted);
         }
@@ -345,12 +343,10 @@ pub fn block_current_if_interruptible(
     }
 
     // After waking: check if we were woken by a signal.
-    let has_signal = SCHEDULER
-        .get()
-        .is_some_and(|s| {
-            let mut guard = s.lock();
-            crate::ipc::signal::has_pending_signal_locked(&mut guard)
-        });
+    let has_signal = SCHEDULER.get().is_some_and(|s| {
+        let mut guard = s.lock();
+        crate::ipc::signal::has_pending_signal_locked(&mut guard)
+    });
 
     if has_signal {
         Err(crate::syscall::traits::SyscallError::Interrupted)

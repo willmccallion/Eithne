@@ -3,12 +3,12 @@
 use core::cmp::Ordering;
 
 use crate::builtins::cmd_echo;
-use crate::exec::{build_argv, EXEC_FAILURE_EXIT_CODE};
-use libsys::io::{print_error, LINE_MAX, STDIN, STDOUT};
+use crate::exec::{EXEC_FAILURE_EXIT_CODE, build_argv};
+use libsys::io::{LINE_MAX, STDIN, STDOUT, print_error};
 use libsys::path::{bytes_to_str, resolve_path, split_first, trim};
 use libsys::syscall::{
-    sys_close, sys_dup2, sys_exec, sys_exit, sys_fork, sys_pipe, sys_read, sys_sigaction,
-    sys_waitpid, sys_write, SigActionUser, NEG_EINTR, SIG_DFL, SIGINT,
+    NEG_EINTR, SIG_DFL, SIGINT, SigActionUser, sys_close, sys_dup2, sys_exec, sys_exit, sys_fork,
+    sys_pipe, sys_read, sys_sigaction, sys_waitpid, sys_write,
 };
 
 /// Maximum number of pipeline stages.

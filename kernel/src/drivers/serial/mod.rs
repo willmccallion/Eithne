@@ -108,7 +108,5 @@ pub fn read(out: &mut [u8], max: usize) -> usize {
 
 /// Check if the input buffer is empty.
 pub fn is_empty() -> bool {
-    SERIAL_INPUT
-        .get()
-        .is_none_or(|buf| buf.lock().is_empty())
+    SERIAL_INPUT.get().is_none_or(|buf| buf.lock().is_empty())
 }

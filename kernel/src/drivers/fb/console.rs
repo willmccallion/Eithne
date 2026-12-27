@@ -160,7 +160,6 @@ fn put_char(con: &mut FbConsole, fb: &super::FrameBuffer, ch: u8) {
     }
 }
 
-
 fn dispatch_csi(con: &mut FbConsole, fb: &super::FrameBuffer, cmd: u8) {
     // Copy buffer so we can mutate `con` freely below.
     let mut buf = [0u8; 16];
@@ -231,7 +230,6 @@ const fn apply_sgr(con: &mut FbConsole, param: usize) {
     }
 }
 
-
 fn parse_single_param(buf: &[u8]) -> usize {
     let mut val = 0usize;
     for &b in buf {
@@ -278,7 +276,6 @@ impl<'a> ParamIter<'a> {
         Some(val)
     }
 }
-
 
 /// Draw a single glyph at pixel position `(px, py)`.
 fn draw_glyph(

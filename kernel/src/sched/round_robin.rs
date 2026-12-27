@@ -5,14 +5,14 @@ use alloc::vec::Vec;
 use abi::{Errno, Signal};
 use kernel_core::signal::SignalState;
 
-use crate::arch::paging::{AddressSpace, kernel_cr3};
-use crate::mm::PhysAddr;
+use crate::arch::paging::{AddressSpace, kernel_cr3, load_page_tables};
+use crate::arch::syscall::set_syscall_stack;
 
 use super::fd::FdTable;
 use super::process::{Task, TaskId, TaskState};
 
-/// The first user process. Children whose parent ends are handed to it.
-const INIT_TASK_ID: TaskId = TaskId(2);
+/// The first process. Children whose parent ends are handed to it.
+const INIT_TASK_ID: TaskId = TaskId(1);
 
 /// What is kept of an ended task until its parent calls waitpid.
 struct Zombie {
@@ -23,11 +23,12 @@ struct Zombie {
 
 pub struct RoundRobinScheduler {
     queue: VecDeque<Task>,
+    /// The running task. `None` while the idle loop runs.
     current: Option<Task>,
     ticks_remaining: usize,
     next_id: u64,
-    /// Scratch RSP for the boot context (has no Task struct).
-    boot_rsp: u64,
+    /// Where the idle loop stopped.
+    idle_rsp: u64,
     /// Dead tasks awaiting waitpid from their parent.
     zombies: Vec<Zombie>,
     /// The task that ended last. The CPU uses its stack and page tables until
@@ -44,13 +45,9 @@ pub struct PendingSwitch {
     pub old_rsp_ptr: *mut u64,
     /// Incoming task's saved RSP (points at a `TrapFrame`).
     pub new_rsp: u64,
-    /// Incoming task's kernel stack top (for SYSCALL_KSTACK_TOP).
-    pub new_kstack_top: u64,
-    /// Incoming task's top-level page table.
-    pub new_cr3: PhysAddr,
 }
 
-// SAFETY: old_rsp_ptr points into a Task in the VecDeque heap or boot_rsp.
+// SAFETY: old_rsp_ptr points into a Task in the VecDeque heap or idle_rsp.
 unsafe impl Send for PendingSwitch {}
 
 impl RoundRobinScheduler {
@@ -59,8 +56,8 @@ impl RoundRobinScheduler {
             queue: VecDeque::new(),
             current: None,
             ticks_remaining: TIMESLICE,
-            next_id: 1,
-            boot_rsp: 0,
+            next_id: INIT_TASK_ID.0,
+            idle_rsp: 0,
             zombies: Vec::new(),
             ended: None,
         }
@@ -86,24 +83,55 @@ impl RoundRobinScheduler {
         self.queue.remove(pos)
     }
 
-    /// Make the next ready task the current one, if there is one.
+    /// Make the next ready task the current one, or the idle loop if the
+    /// current task cannot go on either. `None` if nothing has to change.
     ///
-    /// The CPU still runs the previous task then, so interrupts must stay off
-    /// until the caller has acted on the returned switch.
+    /// The CPU still uses the previous task's stack then, so interrupts must
+    /// stay off until the caller has acted on the returned switch.
     pub fn switch_to_next(&mut self) -> Option<PendingSwitch> {
         self.ended = None;
 
-        let mut next = self.pop_next_ready()?;
-        next.state = TaskState::Running;
-        self.ticks_remaining = TIMESLICE;
-        let new_rsp = next.saved_rsp;
-        let new_kstack_top = next.stack.top().as_u64();
-        let new_cr3 = next
-            .aspace
-            .as_ref()
-            .map_or_else(kernel_cr3, AddressSpace::cr3);
+        let next = self.pop_next_ready();
+        if next.is_none() && self.can_current_go_on() {
+            return None;
+        }
+        let new_rsp = next.as_ref().map_or(self.idle_rsp, |task| task.saved_rsp);
+        let old_rsp_ptr = self.put_current_away();
+        self.start(next);
+        Some(PendingSwitch {
+            old_rsp_ptr,
+            new_rsp,
+        })
+    }
 
-        let old_rsp_ptr: *mut u64 = if let Some(mut prev) = self.current.take() {
+    fn can_current_go_on(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_none_or(|task| task.state == TaskState::Running)
+    }
+
+    /// Make `next` the current task and point the CPU at its memory and its
+    /// kernel stack. The idle loop needs only the kernel's memory.
+    fn start(&mut self, mut next: Option<Task>) {
+        if let Some(task) = next.as_mut() {
+            task.state = TaskState::Running;
+            self.ticks_remaining = TIMESLICE;
+            set_syscall_stack(task.stack.top().as_u64());
+        }
+        let page_tables = next
+            .as_ref()
+            .and_then(|task| task.aspace.as_ref())
+            .map_or_else(kernel_cr3, AddressSpace::cr3);
+        // SAFETY: the tables belong to the incoming task, which is alive, or
+        // are the kernel's own. Both map the kernel.
+        unsafe { load_page_tables(page_tables) };
+        self.current = next;
+    }
+
+    /// Queue the current task, or keep it to be freed if it has ended. Returns
+    /// where to write its RSP.
+    fn put_current_away(&mut self) -> *mut u64 {
+        if let Some(mut prev) = self.current.take() {
             if prev.state == TaskState::Dead {
                 &mut self.ended.insert(prev).saved_rsp as *mut u64
             } else {
@@ -115,16 +143,8 @@ impl RoundRobinScheduler {
                 unsafe { &mut self.queue.back_mut().unwrap_unchecked().saved_rsp as *mut u64 }
             }
         } else {
-            &mut self.boot_rsp as *mut u64
-        };
-
-        self.current = Some(next);
-        Some(PendingSwitch {
-            old_rsp_ptr,
-            new_rsp,
-            new_kstack_top,
-            new_cr3,
-        })
+            &mut self.idle_rsp as *mut u64
+        }
     }
 
     /// Access the current task's file descriptor table mutably.

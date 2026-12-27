@@ -24,7 +24,7 @@ flowchart TD
     MM["mm::init()<br/>parse UEFI memory map<br/>build buddy frame allocator"]
     ARCH["arch::init_interrupts()<br/>GDT · TSS · IDT (256 vectors)<br/>8259 PIC remap → vectors 32-47"]
     PAGING["paging::init_higher_half()<br/>4-level page tables<br/>PML4 → PDPT → PD → PT"]
-    SCHED["sched::init()<br/>round-robin scheduler<br/>spawn idle + heartbeat tasks"]
+    SCHED["sched::init()<br/>round-robin scheduler"]
     LOOP["scheduler_loop()<br/>IRQ0 timer preemption<br/>10-tick timeslice"]
 
     FW --> EP --> EARLYINIT --> EBS --> KM

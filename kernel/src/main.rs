@@ -86,9 +86,7 @@ fn efi_main() -> Status {
 
     let boot_info = mm::boot_info::BootMemoryInfo::from_uefi_mmap(&mmap);
 
-    kernel_main(&boot_info, &esp_bins, fb_info.as_ref());
-
-    Status::SUCCESS
+    kernel_main(&boot_info, &esp_bins, fb_info.as_ref())
 }
 
 /// Capture GOP framebuffer information before exiting boot services.
@@ -209,7 +207,7 @@ fn kernel_main(
     boot_info: &mm::boot_info::BootMemoryInfo,
     esp_bins: &EspBinaries,
     fb_info: Option<&FrameBufferInfo>,
-) {
+) -> ! {
     println!("[eithne] entering kernel_main");
 
     mm::init(boot_info);
@@ -246,8 +244,6 @@ fn kernel_main(
     sched::init();
     ipc::pipe::init();
 
-    let _ = sched::spawn("idle", idle_task);
-
     // The first program on the boot disk becomes the init process.
     if let Some(ref bin) = esp_bins.entries[0] {
         let phys_addr = bin.ptr.as_ptr() as u64;
@@ -258,11 +254,7 @@ fn kernel_main(
 
     println!("[eithne] initialization complete - entering scheduler loop.");
 
-    // Yield into the scheduler.  From here the timer IRQ drives preemption.
-    sched::yield_cpu();
-
-    // Fallback: if no tasks are runnable, halt.
-    arch::cpu::halt();
+    sched::run_tasks()
 }
 
 /// Store all ESP-loaded binaries into the VFS.
@@ -298,11 +290,5 @@ fn store_esp_binaries_in_vfs(bins: &EspBinaries) {
         }
 
         let _ = fs::vfs::close(handle);
-    }
-}
-
-fn idle_task() -> ! {
-    loop {
-        arch::cpu::wait_for_interrupt();
     }
 }

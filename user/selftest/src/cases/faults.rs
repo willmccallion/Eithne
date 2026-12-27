@@ -4,10 +4,10 @@ use core::arch::asm;
 use core::mem;
 use core::ptr;
 
-use libsys::syscall::{call_handler, sys_exit};
+use libsys::process::sys_exit;
+use libsys::signal::{call_handler, sys_sigaction};
 use libsys::{Signal, SignalAction, WaitStatus};
 
-use super::signals::respond;
 use super::{Case, cases};
 use crate::check::{Failure, expect};
 use crate::child::run_in_child;
@@ -58,7 +58,7 @@ fn read_unmapped_memory() {
 }
 
 extern "C" fn exit_from_handler(_signal: i32) {
-    sys_exit(HANDLED.into());
+    sys_exit(HANDLED);
 }
 
 extern "C" fn fault_again(_signal: i32) {
@@ -159,7 +159,7 @@ fn single_step_ends_the_process() -> Result<(), Failure> {
 }
 
 fn fault_handler_runs() -> Result<(), Failure> {
-    respond(Signal::SegmentationFault, &call_handler(exit_from_handler))?;
+    sys_sigaction(Signal::SegmentationFault, &call_handler(exit_from_handler))?;
     let status = run_in_child(|| {
         read_unmapped_memory();
         0
@@ -168,12 +168,12 @@ fn fault_handler_runs() -> Result<(), Failure> {
 }
 
 fn fault_inside_its_own_handler_ends_the_process() -> Result<(), Failure> {
-    respond(Signal::SegmentationFault, &call_handler(fault_again))?;
+    sys_sigaction(Signal::SegmentationFault, &call_handler(fault_again))?;
     expect_crash(Signal::SegmentationFault, read_unmapped_memory)
 }
 
 /// Going on after the fault would only repeat it forever.
 fn ignored_fault_ends_the_process() -> Result<(), Failure> {
-    respond(Signal::SegmentationFault, &SignalAction::IGNORE)?;
+    sys_sigaction(Signal::SegmentationFault, &SignalAction::IGNORE)?;
     expect_crash(Signal::SegmentationFault, read_unmapped_memory)
 }

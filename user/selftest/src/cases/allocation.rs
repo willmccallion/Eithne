@@ -5,7 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ptr;
 
-use libsys::syscall::sys_sbrk;
+use libsys::memory::{end, grow};
 
 use super::{Case, cases};
 use crate::check::{Failure, expect};
@@ -68,11 +68,11 @@ fn vectors_keep_their_contents() -> Result<(), Failure> {
 
 fn freed_memory_is_used_again() -> Result<(), Failure> {
     drop(Vec::<u8>::with_capacity(PAGE_SIZE));
-    let end = sys_sbrk(0);
+    let end_before = end()?;
     for _ in 0..1000 {
         drop(Vec::<u8>::with_capacity(PAGE_SIZE));
     }
-    expect(sys_sbrk(0) == end, "the program does not grow")
+    expect(end()? == end_before, "the program does not grow")
 }
 
 fn large_alignments_are_respected() -> Result<(), Failure> {
@@ -98,10 +98,9 @@ fn program_can_move_the_break_itself() -> Result<(), Failure> {
     let mut vectors = [const { Vec::new() }; 4];
     grow_in_turn(&mut vectors, 10);
 
-    let own_page = sys_sbrk(PAGE_SIZE as isize);
-    expect(!own_page.is_null(), "the program grows")?;
+    let own_page = grow(PAGE_SIZE)?;
     // SAFETY: the program just grew by this page, and nothing else uses it.
-    let own_page = unsafe { &mut *own_page.cast::<[u8; PAGE_SIZE]>() };
+    let own_page = unsafe { own_page.cast::<[u8; PAGE_SIZE]>().as_mut() };
     own_page.fill(1);
 
     let large = vec![2_u8; 16 * PAGE_SIZE];

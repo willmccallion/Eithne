@@ -12,46 +12,48 @@ mod cases;
 mod check;
 mod child;
 
-use core::fmt::{Arguments, Write};
+use core::fmt::{self, Write};
 
-use libsys::WaitStatus;
 use libsys::io::Stdout;
-use libsys::syscall::sys_exit;
+use libsys::process::{EXIT_FAILURE, EXIT_SUCCESS};
+use libsys::program::Arguments;
+use libsys::{WaitStatus, entry_point};
 
 use cases::{Case, SUITES};
 use child::run_in_child;
 
-const PASSED: WaitStatus = WaitStatus::Exited(0);
+const PASSED: WaitStatus = WaitStatus::Exited(EXIT_SUCCESS);
 
-#[unsafe(no_mangle)]
-extern "C" fn main(_argc: usize, _argv: *const *const u8) -> ! {
+entry_point!(run_all_cases);
+
+fn run_all_cases(_arguments: Arguments) -> u8 {
     report(format_args!("selftest: started\n"));
     for case in SUITES.iter().copied().flatten() {
         report_case(case);
     }
     report(format_args!("selftest: finished\n"));
-    sys_exit(0);
+    EXIT_SUCCESS
 }
 
 fn report_case(case: &Case) {
     match run_in_child(|| exit_code(case)) {
         Ok(PASSED) => report(format_args!("{}: ok\n", case.name)),
         Ok(status) => report(format_args!("{}: FAILED, ended as {status:?}\n", case.name)),
-        Err(failure) => report(format_args!("{}: FAILED, {failure}\n", case.name)),
+        Err(errno) => report(format_args!("{}: FAILED to run, {errno:?}\n", case.name)),
     }
 }
 
 fn exit_code(case: &Case) -> u8 {
     match (case.run)() {
-        Ok(()) => 0,
+        Ok(()) => EXIT_SUCCESS,
         Err(failure) => {
             report(format_args!("{}: {failure}\n", case.name));
-            1
+            EXIT_FAILURE
         }
     }
 }
 
-fn report(message: Arguments<'_>) {
+fn report(message: fmt::Arguments<'_>) {
     // The console write has nowhere to report its own failure.
     let _ = Stdout.write_fmt(message);
 }

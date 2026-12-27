@@ -161,9 +161,32 @@ impl MemoryRegion {
     }
 }
 
+/// Splits `page_count` frames off the first region that has as many. Returns
+/// them, and the regions without them.
+pub fn split_off<Regions: Iterator<Item = MemoryRegion> + Clone>(
+    regions: Regions,
+    page_count: u64,
+) -> Option<(
+    MemoryRegion,
+    impl Iterator<Item = MemoryRegion> + Clone + use<Regions>,
+)> {
+    let start = regions
+        .clone()
+        .find(|region| region.page_count >= page_count)?
+        .start;
+    let rest = regions.map(move |region| {
+        if region.start == start {
+            region.without_first(page_count)
+        } else {
+            region
+        }
+    });
+    Some((MemoryRegion { start, page_count }, rest))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MemoryRegion, PhysAddr, VirtAddr, pages};
+    use super::{MemoryRegion, PhysAddr, VirtAddr, pages, split_off};
     use std::vec::Vec;
 
     const fn region(start: u64, end: u64) -> MemoryRegion {
@@ -190,6 +213,27 @@ mod tests {
         let high = region(0x4000, 0x5000);
         assert_eq!(low.overlap(&high).page_count, 0);
         assert_eq!(high.overlap(&low).page_count, 0);
+    }
+
+    #[test]
+    fn frames_are_split_off_the_first_region_with_enough() {
+        let regions = [
+            region(0x1000, 0x2000),
+            region(0x4000, 0x8000),
+            region(0x9000, 0xF000),
+        ];
+        let (frames, rest) = split_off(regions.into_iter(), 3).unwrap();
+        assert_eq!(frames, region(0x4000, 0x7000));
+        assert_eq!(
+            rest.collect::<Vec<_>>(),
+            [regions[0], region(0x7000, 0x8000), regions[2]]
+        );
+    }
+
+    #[test]
+    fn frames_are_not_split_off_regions_that_are_too_small() {
+        let regions = [region(0x1000, 0x2000), region(0x4000, 0x6000)];
+        assert!(split_off(regions.into_iter(), 3).is_none());
     }
 
     fn page_starts(start: u64, end: u64) -> Vec<u64> {

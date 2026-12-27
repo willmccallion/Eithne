@@ -5,7 +5,8 @@ use alloc::string::String;
 use kernel_core::signal::SignalState;
 
 use crate::arch::trap_frame::TrapFrame;
-use crate::{loader, println};
+use crate::println;
+use crate::process::loader;
 
 use super::fd::FdTable;
 use super::process::{Task, TaskId, TaskState};

@@ -30,7 +30,7 @@ unsafe impl ToUser for SignalFrame {}
 /// Deliver the current task's next waiting signal, if it has one.
 ///
 /// `frame` must be one that returns to user mode. This is called on both ways
-/// back there: the end of `syscall_dispatch`, and `resume_task`.
+/// back there: the end of `syscall::dispatch`, and `resume_task`.
 ///
 /// The frame is rewritten to run the signal's handler, or the task ends here
 /// if that is the signal's default action.

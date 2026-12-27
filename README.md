@@ -5,8 +5,8 @@ shell, and runs each program in its own address space.
 
 ```
 [boot] eithne
-[boot] 21453 pages of memory are free
 [disk] 00:03.0 has 131072 blocks
+[boot] 31064 pages of memory are free
 
 eithne:/$ ls /bin | cat
 cat
@@ -15,7 +15,8 @@ mkdir
 ...
 ```
 
-The kernel is under 96 KiB, and the boot tests run on a machine with 48 MiB of memory.
+The kernel is under 96 KiB. The boot tests run on a machine with 48 MiB of memory, of
+which 41 MiB are free once the shell starts.
 
 ## Running it
 
@@ -77,8 +78,9 @@ In `kernel/src`:
 ## How it works
 
 **Booting.** The firmware loads the kernel, which reads the programs from the boot disk
-while the firmware is still there to do that. Then the kernel takes over the memory, maps
-all of it, and starts the devices and the first program. Each stage is a type
+while the firmware is still there to do that. Then the kernel moves to page tables, a stack
+and interrupt tables of its own, so that it can reuse the firmware's memory, and starts the
+devices and the first program. Each stage is a type
 (`Machine<Firmware>`, `Machine<OwnMemory>`, ...), so a step that comes too early does not
 compile.
 

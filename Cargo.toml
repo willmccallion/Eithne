@@ -80,3 +80,4 @@ broken_intra_doc_links   = "deny"
 panic = "abort"
 opt-level = "s"
 lto = true
+overflow-checks = true

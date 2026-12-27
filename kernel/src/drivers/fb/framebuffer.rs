@@ -82,8 +82,16 @@ impl Framebuffer {
     fn set_pixel(&mut self, x: usize, y: usize, pixel: u32) {
         if x < self.width && y < self.height {
             // SAFETY: the framebuffer has this pixel.
-            unsafe { self.pixels.add(y * self.stride + x).write_volatile(pixel) };
+            let place = unsafe { self.row(y).add(x) };
+            // SAFETY: as above, and only this uses the framebuffer.
+            unsafe { place.write_volatile(pixel) };
         }
+    }
+
+    /// Where a row starts, which may be the one after the last.
+    const fn row(&self, y: usize) -> *mut u32 {
+        // SAFETY: every row up to there lies within the framebuffer.
+        unsafe { self.pixels.add(y * self.stride) }
     }
 
     fn fill_rows(&mut self, rows: Range<usize>, color: Color) {
@@ -101,12 +109,13 @@ impl Framebuffer {
 
     /// Move everything up by `distance` rows, and fill the rows below it.
     pub fn scroll_up(&mut self, distance: usize, color: Color) {
-        let kept = self.height.saturating_sub(distance);
+        let distance = distance.min(self.height);
+        let kept = self.height - distance;
         // SAFETY: the framebuffer has both the rows that are read and the ones
         // that are written, which may be the same.
         unsafe {
             self.pixels
-                .copy_from(self.pixels.add(distance * self.stride), kept * self.stride);
+                .copy_from(self.row(distance), kept * self.stride);
         }
         self.fill_rows(kept..self.height, color);
     }

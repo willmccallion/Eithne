@@ -29,8 +29,12 @@ impl Arguments {
     /// Whether there are none left.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
+        self.peek().is_null()
+    }
+
+    const fn peek(&self) -> *const c_char {
         // SAFETY: this is at most at the null pointer that ends the list.
-        unsafe { *self.next }.is_null()
+        unsafe { *self.next }
     }
 }
 
@@ -41,8 +45,8 @@ impl Iterator for Arguments {
         if self.is_empty() {
             return None;
         }
-        // SAFETY: only a null pointer ends the list.
-        let argument = unsafe { CStr::from_ptr(*self.next) };
+        // SAFETY: every pointer before the null pointer leads to a C string.
+        let argument = unsafe { CStr::from_ptr(self.peek()) };
         // SAFETY: as this argument is not the end, another pointer follows.
         self.next = unsafe { self.next.add(1) };
         Some(argument)

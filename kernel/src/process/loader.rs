@@ -1,9 +1,13 @@
 //! Loads programs into address spaces of their own.
 
-use abi::Errno;
+use alloc::vec::Vec;
+
+use abi::{Errno, FileType, OpenFlags};
 use kernel_core::elf::{Program, Segment};
+use kernel_core::path::AbsolutePath;
 
 use crate::arch::paging::{AddressSpace, MapError, PagePermissions};
+use crate::fs::NodeFile;
 use crate::mm::addr::{PAGE_SIZE, VirtAddr, pages};
 use crate::mm::heap_range::HeapRange;
 
@@ -25,9 +29,10 @@ const STACK_BOTTOM: u64 = STACK_TOP - STACK_SIZE as u64;
 /// it stays unmapped, so that a full stack does not run into the heap.
 const HEAP_LIMIT: u64 = STACK_BOTTOM - PAGE_SIZE as u64;
 
-/// Load the program in `file` into a new address space.
-pub fn load(file: &[u8]) -> Result<LoadedProgram, Errno> {
-    let program = Program::parse(file, HEAP_LIMIT).ok_or(Errno::NotExecutable)?;
+/// Load the program at `path` into a new address space.
+pub fn load(path: &AbsolutePath) -> Result<LoadedProgram, Errno> {
+    let file = read_file(path)?;
+    let program = Program::parse(&file, HEAP_LIMIT).ok_or(Errno::NotExecutable)?;
     let mut memory = AddressSpace::new()?;
     let base = memory.find_free_user_base().ok_or(Errno::NoMemory)?;
 
@@ -51,6 +56,24 @@ pub fn load(file: &[u8]) -> Result<LoadedProgram, Errno> {
         stack_top: base.offset(STACK_TOP),
         heap: HeapRange::new(heap_start, base.offset(HEAP_LIMIT)),
     })
+}
+
+/// The contents of the file at `path`.
+fn read_file(path: &AbsolutePath) -> Result<Vec<u8>, Errno> {
+    let file = NodeFile::open(path, OpenFlags::READ_ONLY)?;
+    let stat = file.stat()?;
+    if stat.file_type != FileType::Regular {
+        return Err(Errno::NotExecutable);
+    }
+    let size = stat.size as usize;
+    let mut contents = Vec::new();
+    contents
+        .try_reserve_exact(size)
+        .map_err(|_| Errno::NoMemory)?;
+    contents.resize(size, 0);
+    let length = file.read(&mut contents)?;
+    contents.truncate(length);
+    Ok(contents)
 }
 
 fn load_segment(

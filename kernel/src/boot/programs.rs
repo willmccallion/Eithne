@@ -13,10 +13,12 @@ use crate::fs::NodeFile;
 use crate::mm::addr::{PhysAddr, phys_to_virt};
 use crate::println;
 
+/// The program to run first.
+pub const FIRST_PROGRAM: &str = "/bin/shell";
+
 /// Where each program is on the boot disk, and where programs find it later.
-/// The first one is the first to run.
 const PROGRAMS: [(&CStr16, &str); 7] = [
-    (cstr16!(r"\EFI\eithne\init"), "/bin/shell"),
+    (cstr16!(r"\EFI\eithne\init"), FIRST_PROGRAM),
     (cstr16!(r"\EFI\eithne\bin\cat"), "/bin/cat"),
     (cstr16!(r"\EFI\eithne\bin\ls"), "/bin/ls"),
     (cstr16!(r"\EFI\eithne\bin\mkdir"), "/bin/mkdir"),
@@ -45,10 +47,6 @@ impl BootPrograms {
                 .inspect_err(|error| println!("[boot] cannot read {file}: {}", error.status()))
                 .ok()
         })))
-    }
-
-    pub const fn first(&self) -> Option<&BootProgram> {
-        self.0[0].as_ref()
     }
 
     /// Store the programs as files.
@@ -85,7 +83,7 @@ impl BootProgram {
     }
 
     /// What the file holds.
-    pub const fn contents(&self) -> &[u8] {
+    const fn contents(&self) -> &[u8] {
         // SAFETY: the file was read to this memory, which is never freed.
         unsafe { slice::from_raw_parts(phys_to_virt(self.start).as_ptr(), self.size_bytes) }
     }

@@ -37,9 +37,9 @@ pub struct Process {
     pub parent: Option<TaskId>,
 }
 
-/// Start the first process, which runs the program in `file`.
-pub fn start_first(file: &[u8]) -> Result<TaskId, Errno> {
-    let program = loader::load(file)?;
+/// Start the first process, which runs the program at `path`.
+pub fn start_first(path: &AbsolutePath) -> Result<TaskId, Errno> {
+    let program = loader::load(path)?;
     println!(
         "[init] first program: entry={} stack_top={}",
         program.entry_point, program.stack_top

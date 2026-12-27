@@ -398,7 +398,7 @@ extern "C" fn interrupt_dispatch(frame: &InterruptFrame) {
     let vector = frame.vector as u8;
     match vector {
         0..=EXCEPTION_END => handle_exception(vector, frame),
-        IRQ_BASE..=IRQ_END => irq_handler(vector - IRQ_BASE, frame),
+        IRQ_BASE..=IRQ_END => irq_handler(vector - IRQ_BASE),
         _ => println!("[int] unhandled vector {}", vector),
     }
 }

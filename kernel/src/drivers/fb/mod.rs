@@ -110,13 +110,3 @@ fn scroll_up(fb: &FrameBuffer, rows_px: usize, bg_r: u8, bg_g: u8, bg_b: u8) {
     // Clear the bottom band.
     fill_rect(fb, 0, copy_rows, fb.width, rows_px, bg_r, bg_g, bg_b);
 }
-
-/// Get framebuffer width (pixels). Returns 0 if not initialized.
-pub fn width() -> usize {
-    FB.get().map_or(0, |fb| fb.lock().width)
-}
-
-/// Get framebuffer height (pixels). Returns 0 if not initialized.
-pub fn height() -> usize {
-    FB.get().map_or(0, |fb| fb.lock().height)
-}

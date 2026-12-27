@@ -1,7 +1,7 @@
 use crate::sync::{IrqSpinlock, Once};
 
 use super::font::{self, FONT_HEIGHT, FONT_WIDTH};
-use super::{FB, FrameBuffer, clear, fill_rect, put_pixel, scroll_up};
+use super::{FB, FrameBuffer, clear, put_pixel, scroll_up};
 
 /// Modern ANSI colour palette (slightly desaturated, easy on the eyes).
 const COLORS: [(u8, u8, u8); 16] = [

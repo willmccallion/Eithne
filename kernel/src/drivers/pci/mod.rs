@@ -26,8 +26,6 @@ const PCI_CLASS_REVISION: u8 = 0x08;
 const PCI_HEADER_TYPE: u8 = 0x0E;
 /// First BAR register.
 const PCI_BAR0: u8 = 0x10;
-/// Interrupt line register.
-const PCI_INTERRUPT_LINE: u8 = 0x3C;
 /// Multi-function bit in header type register.
 const PCI_HEADER_MULTIFUNCTION: u8 = 0x80;
 /// Mask to extract header type (bits 6:0).
@@ -59,37 +57,8 @@ pub struct PciDevice {
     pub class_code: u8,
     /// Subclass code.
     pub subclass: u8,
-    /// Programming interface byte.
-    pub prog_if: u8,
-    /// Header type (0 = standard, 1 = bridge, 2 = cardbus).
-    pub header_type: u8,
     /// Raw BAR values (6 for type-0 headers).
     pub bars: [u32; 6],
-    /// Interrupt line.
-    pub interrupt_line: u8,
-}
-
-/// A parsed Base Address Register.
-#[derive(Debug, Clone, Copy)]
-pub enum Bar {
-    /// Memory-mapped BAR.
-    Memory {
-        /// Physical base address.
-        base_addr: u64,
-        /// Region size in bytes.
-        size: u64,
-        /// Whether the region is prefetchable.
-        prefetchable: bool,
-    },
-    /// I/O port BAR.
-    Io {
-        /// Port base address.
-        base_addr: u32,
-        /// Region size in bytes.
-        size: u32,
-    },
-    /// BAR is not present or zero.
-    None,
 }
 
 /// Build the PCI config address for a given bus/device/function/offset.
@@ -131,61 +100,20 @@ pub fn config_read8(bus: u8, device: u8, function: u8, offset: u8) -> u8 {
     ((val32 >> ((offset & 3) * 8)) & 0xFF) as u8
 }
 
-/// Parse a BAR from a PCI device, determining its type, base address, and size.
-pub fn parse_bar(addr: PciAddress, bar_index: u8) -> Bar {
-    let offset = 0x10 + bar_index * 4;
-    let original = config_read32(addr.bus, addr.device, addr.function, offset);
-
-    if original == 0 {
-        return Bar::None;
+/// The physical address of the memory that a BAR maps, or `None` if the BAR is
+/// empty or for I/O ports.
+pub fn memory_bar_base(addr: PciAddress, bar_index: u8) -> Option<u64> {
+    let read_bar = |index| {
+        let offset = PCI_BAR0 + index * 4;
+        config_read32(addr.bus, addr.device, addr.function, offset)
+    };
+    let low = read_bar(bar_index);
+    if low == 0 || low & 1 != 0 {
+        return None;
     }
-
-    // Write all-ones to determine size.
-    config_write32(addr.bus, addr.device, addr.function, offset, 0xFFFF_FFFF);
-    let size_mask = config_read32(addr.bus, addr.device, addr.function, offset);
-    // Restore original value.
-    config_write32(addr.bus, addr.device, addr.function, offset, original);
-
-    if size_mask == 0 {
-        return Bar::None;
-    }
-
-    if original & 1 != 0 {
-        // I/O BAR
-        let base = original & !0x3;
-        let size = !(size_mask & !0x3).wrapping_add(1);
-        Bar::Io {
-            base_addr: base,
-            size,
-        }
-    } else {
-        // Memory BAR
-        let prefetchable = original & 0x8 != 0;
-        let is_64bit = (original >> 1) & 0x3 == 2;
-        let base_low = (original & !0xF) as u64;
-
-        let (base_addr, size) = if is_64bit {
-            let offset_hi = 0x10 + (bar_index + 1) * 4;
-            let original_hi = config_read32(addr.bus, addr.device, addr.function, offset_hi);
-            config_write32(addr.bus, addr.device, addr.function, offset_hi, 0xFFFF_FFFF);
-            let size_hi = config_read32(addr.bus, addr.device, addr.function, offset_hi);
-            config_write32(addr.bus, addr.device, addr.function, offset_hi, original_hi);
-
-            let base = base_low | ((original_hi as u64) << 32);
-            let combined_mask = ((size_mask & !0xF) as u64) | ((size_hi as u64) << 32);
-            let sz = (!combined_mask).wrapping_add(1);
-            (base, sz)
-        } else {
-            let sz = (!(size_mask & !0xF) as u64).wrapping_add(1) & 0xFFFF_FFFF;
-            (base_low, sz)
-        };
-
-        Bar::Memory {
-            base_addr,
-            size,
-            prefetchable,
-        }
-    }
+    let is_64bit = (low >> 1) & 0x3 == 2;
+    let high = if is_64bit { read_bar(bar_index + 1) } else { 0 };
+    Some(u64::from(high) << 32 | u64::from(low & !0xF))
 }
 
 /// Scan all PCI buses and return discovered devices.
@@ -214,10 +142,8 @@ fn enumerate() -> Vec<PciDevice> {
                 let class_sub = config_read32(bus as u8, device, function, PCI_CLASS_REVISION);
                 let class_code = (class_sub >> 24) as u8;
                 let subclass = (class_sub >> 16) as u8;
-                let prog_if = (class_sub >> 8) as u8;
                 let ht = config_read8(bus as u8, device, function, PCI_HEADER_TYPE)
                     & PCI_HEADER_TYPE_MASK;
-                let interrupt_line = config_read8(bus as u8, device, function, PCI_INTERRUPT_LINE);
 
                 let mut bars = [0u32; 6];
                 if ht == 0 {
@@ -251,10 +177,7 @@ fn enumerate() -> Vec<PciDevice> {
                     device_id,
                     class_code,
                     subclass,
-                    prog_if,
-                    header_type: ht,
                     bars,
-                    interrupt_line,
                 });
             }
         }
@@ -349,15 +272,4 @@ pub fn max_bar_address() -> u64 {
         }
     }
     max
-}
-
-/// Find the first PCI device matching a vendor ID with device ID in a range.
-pub fn find_device_range(vendor_id: u16, dev_lo: u16, dev_hi: u16) -> Option<PciAddress> {
-    let devices = PCI_DEVICES.get()?.lock();
-    for dev in &*devices {
-        if dev.vendor_id == vendor_id && dev.device_id >= dev_lo && dev.device_id <= dev_hi {
-            return Some(dev.address);
-        }
-    }
-    None
 }

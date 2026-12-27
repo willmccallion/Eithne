@@ -9,6 +9,7 @@ pub mod signal;
 use alloc::sync::Arc;
 
 use abi::{Errno, OpenFlags};
+use kernel_core::fallible::try_share;
 use kernel_core::fd_table::FdTable;
 use kernel_core::path::AbsolutePath;
 use kernel_core::signal::SignalState;
@@ -60,9 +61,9 @@ pub fn start_first(path: &AbsolutePath) -> Result<TaskId, Errno> {
 /// The console as standard input, output and error.
 fn standard_streams() -> Result<FdTable<OpenFile>, Errno> {
     const STREAM_COUNT: usize = 3;
-    let path = AbsolutePath::root().join("/dev/console");
+    let path = AbsolutePath::root().join("/dev/console")?;
     let console = NodeFile::open(&path, OpenFlags::READ_WRITE)?;
-    let console = Arc::new(OpenFile::Node(console));
+    let console = try_share(OpenFile::Node(console))?;
     let mut files = FdTable::new();
     for _ in 0..STREAM_COUNT {
         let _ = files.insert(Arc::clone(&console))?;

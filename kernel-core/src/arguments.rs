@@ -2,7 +2,10 @@
 
 use alloc::vec::Vec;
 
+use abi::Errno;
+
 use crate::addr::VirtAddr;
+use crate::fallible::{try_add_zeros, try_append};
 
 /// What the stack pointer has to be a multiple of when a program starts.
 const STACK_ALIGNMENT: u64 = 16;
@@ -20,24 +23,26 @@ pub struct ArgumentBlock {
 
 impl ArgumentBlock {
     /// Lays out `arguments` below `stack_top`.
-    #[must_use]
-    pub fn new(arguments: &[Vec<u8>], stack_top: VirtAddr) -> Self {
+    ///
+    /// # Errors
+    /// [`Errno::NoMemory`].
+    pub fn new(arguments: &[Vec<u8>], stack_top: VirtAddr) -> Result<Self, Errno> {
         let pointers_size = (arguments.len() + 1) * POINTER_SIZE;
         let size = arguments.iter().map(|text| space_for(text)).sum::<usize>() + POINTER_SIZE;
         let start = VirtAddr::new(stack_top.as_u64() - size as u64).align_down(STACK_ALIGNMENT);
 
-        let mut bytes = Vec::with_capacity(size);
+        let mut bytes = Vec::new();
         let mut text_start = start.offset(pointers_size as u64);
         for text in arguments {
-            bytes.extend(text_start.as_u64().to_le_bytes());
+            try_append(&mut bytes, &text_start.as_u64().to_le_bytes())?;
             text_start = text_start.offset(text.len() as u64 + 1);
         }
-        bytes.extend([0; POINTER_SIZE]);
+        try_add_zeros(&mut bytes, POINTER_SIZE)?;
         for text in arguments {
-            bytes.extend_from_slice(text);
-            bytes.push(0);
+            try_append(&mut bytes, text)?;
+            try_add_zeros(&mut bytes, 1)?;
         }
-        Self { start, bytes }
+        Ok(Self { start, bytes })
     }
 }
 
@@ -68,7 +73,8 @@ mod tests {
 
     #[test]
     fn pointers_lead_to_the_arguments() {
-        let block = ArgumentBlock::new(&[b"ls".to_vec(), vec![], b"/tmp".to_vec()], STACK_TOP);
+        let arguments = [b"ls".to_vec(), vec![], b"/tmp".to_vec()];
+        let block = ArgumentBlock::new(&arguments, STACK_TOP).unwrap();
         assert_eq!(argument(&block, 0), b"ls");
         assert_eq!(argument(&block, 1), b"");
         assert_eq!(argument(&block, 2), b"/tmp");
@@ -77,7 +83,7 @@ mod tests {
 
     #[test]
     fn no_arguments_leave_only_a_null_pointer() {
-        let block = ArgumentBlock::new(&[], STACK_TOP);
+        let block = ArgumentBlock::new(&[], STACK_TOP).unwrap();
         assert_eq!(block.bytes, [0; POINTER_SIZE]);
     }
 
@@ -85,7 +91,7 @@ mod tests {
     fn the_block_is_aligned_and_ends_below_the_top() {
         for length in 0..40 {
             let arguments = [vec![b'x'; length]];
-            let block = ArgumentBlock::new(&arguments, STACK_TOP);
+            let block = ArgumentBlock::new(&arguments, STACK_TOP).unwrap();
             assert!(block.start.is_aligned(STACK_ALIGNMENT));
             assert!(block.start.offset(block.bytes.len() as u64) <= STACK_TOP);
             assert_eq!(block.bytes.len(), space_for(&arguments[0]) + POINTER_SIZE);

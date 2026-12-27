@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use abi::{Errno, FileType, OpenFlags};
 use kernel_core::elf::{Program, Segment};
+use kernel_core::fallible::try_zeros;
 use kernel_core::path::AbsolutePath;
 
 use crate::arch::paging::{AddressSpace, MapError, PagePermissions};
@@ -32,7 +33,7 @@ const HEAP_LIMIT: u64 = STACK_BOTTOM - PAGE_SIZE as u64;
 /// Load the program at `path` into a new address space.
 pub fn load(path: &AbsolutePath) -> Result<LoadedProgram, Errno> {
     let file = read_file(path)?;
-    let program = Program::parse(&file, HEAP_LIMIT).ok_or(Errno::NotExecutable)?;
+    let program = Program::parse(&file, HEAP_LIMIT)?;
     let mut memory = AddressSpace::new()?;
     let base = memory.find_free_user_base().ok_or(Errno::NoMemory)?;
 
@@ -43,7 +44,10 @@ pub fn load(path: &AbsolutePath) -> Result<LoadedProgram, Errno> {
         let target = base.as_u64().wrapping_add(relocation.target);
         memory
             .write(base.offset(relocation.address), &target.to_le_bytes())
-            .map_err(|_| Errno::NotExecutable)?;
+            .map_err(|error| match error {
+                MapError::OutOfMemory => Errno::NoMemory,
+                _ => Errno::NotExecutable,
+            })?;
     }
     for page in pages(base.offset(STACK_BOTTOM), base.offset(STACK_TOP)) {
         memory.reserve_page(page, PagePermissions::READ_WRITE)?;
@@ -65,12 +69,7 @@ fn read_file(path: &AbsolutePath) -> Result<Vec<u8>, Errno> {
     if stat.file_type != FileType::Regular {
         return Err(Errno::NotExecutable);
     }
-    let size = stat.size as usize;
-    let mut contents = Vec::new();
-    contents
-        .try_reserve_exact(size)
-        .map_err(|_| Errno::NoMemory)?;
-    contents.resize(size, 0);
+    let mut contents = try_zeros(stat.size as usize)?;
     let length = file.read(&mut contents)?;
     contents.truncate(length);
     Ok(contents)

@@ -107,7 +107,7 @@ impl BootProgram {
     }
 
     fn store(&self) -> Result<(), Errno> {
-        let path = AbsolutePath::root().join(self.path);
+        let path = AbsolutePath::root().join(self.path)?;
         let file = NodeFile::open(&path, OpenFlags::WRITE_ONLY | OpenFlags::CREATE)?;
         file.write(self.contents()).map(drop)
     }

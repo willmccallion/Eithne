@@ -61,5 +61,5 @@ fn read_path(address: usize) -> Result<AbsolutePath, Errno> {
     if path.is_empty() {
         return Err(Errno::InvalidArgument);
     }
-    with_current_process(|process| Ok(process.working_directory.join(&path)))
+    with_current_process(|process| process.working_directory.join(&path))
 }

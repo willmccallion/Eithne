@@ -15,7 +15,7 @@ use crate::arch::trap_frame::TrapFrame;
 /// it starts with. If this fails, the old program can go on.
 pub fn exec(path: &AbsolutePath, arguments: &[Vec<u8>]) -> Result<TrapFrame, Errno> {
     let mut program = loader::load(path)?;
-    let block = ArgumentBlock::new(arguments, program.stack_top);
+    let block = ArgumentBlock::new(arguments, program.stack_top)?;
     program.memory.write(block.start, &block.bytes)?;
 
     let first_frame = TrapFrame {

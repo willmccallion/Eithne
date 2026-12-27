@@ -3,6 +3,10 @@
 
 use alloc::vec::Vec;
 
+use abi::Errno;
+
+use crate::fallible::try_collect;
+
 /// The start of every ELF file with 64-bit little-endian fields.
 const IDENTITY: &[u8] = b"\x7FELF\x02\x01";
 
@@ -82,22 +86,27 @@ pub struct Relocation {
 }
 
 impl<'a> Program<'a> {
-    /// Reads a program that uses no addresses from `address_limit` on. Returns
-    /// `None` if `file` is not such a program.
-    #[must_use]
-    pub fn parse(file: &'a [u8], address_limit: u64) -> Option<Self> {
-        let headers = segment_headers(file)?;
+    /// Reads a program that uses no addresses from `address_limit` on.
+    ///
+    /// # Errors
+    /// [`Errno::NotExecutable`] if `file` is not such a program, and
+    /// [`Errno::NoMemory`].
+    pub fn parse(file: &'a [u8], address_limit: u64) -> Result<Self, Errno> {
+        let entry_point = read_u64(file, file_header::ENTRY_POINT)
+            .filter(|&entry_point| entry_point < address_limit)
+            .ok_or(Errno::NotExecutable)?;
+        let headers = segment_headers(file).ok_or(Errno::NotExecutable)?;
         let segments = headers
             .chunks_exact(segment_header::SIZE)
             .filter(|header| read_u32(header, segment_header::KIND) == Some(SEGMENT_LOADED))
-            .map(|header| Segment::parse(file, header, address_limit))
-            .collect::<Option<Vec<_>>>()?;
-        let relocations = relocation_table(file, headers, &segments)?
+            .map(|header| Segment::parse(file, header, address_limit).ok_or(Errno::NotExecutable));
+        let segments = try_collect(segments)?;
+        let relocations = relocation_table(file, headers, &segments)
+            .ok_or(Errno::NotExecutable)?
             .chunks_exact(RELOCATION_SIZE)
-            .map(|entry| Relocation::parse(entry, address_limit))
-            .collect::<Option<Vec<_>>>()?;
-        let entry_point = read_u64(file, file_header::ENTRY_POINT)?;
-        (entry_point < address_limit).then_some(Self {
+            .map(|entry| Relocation::parse(entry, address_limit).ok_or(Errno::NotExecutable));
+        let relocations = try_collect(relocations)?;
+        Ok(Self {
             entry_point,
             segments,
             relocations,
@@ -298,11 +307,15 @@ mod tests {
         put(file, offset, &number.to_le_bytes());
     }
 
+    fn is_refused(file: &[u8], address_limit: u64) -> bool {
+        Program::parse(file, address_limit).is_err_and(|errno| errno == Errno::NotExecutable)
+    }
+
     /// Whether a program file is refused once the field at `offset` changes.
     fn is_refused_with(offset: usize, number: u64) -> bool {
         let mut file = program_file();
         put_u64(&mut file, offset, number);
-        Program::parse(&file, LIMIT).is_none()
+        is_refused(&file, LIMIT)
     }
 
     #[test]
@@ -342,15 +355,15 @@ mod tests {
     fn a_program_can_fill_the_whole_space() {
         let file = program_file();
         let end = BASE + MEMORY_SIZE;
-        assert!(Program::parse(&file, end).is_some());
-        assert!(Program::parse(&file, end - 1).is_none());
+        assert!(Program::parse(&file, end).is_ok());
+        assert!(is_refused(&file, end - 1));
     }
 
     #[test]
     fn every_shorter_file_is_refused() {
         let file = program_file();
         for length in 0..file.len() {
-            assert!(Program::parse(&file[..length], LIMIT).is_none(), "{length}");
+            assert!(is_refused(&file[..length], LIMIT), "{length}");
         }
     }
 
@@ -359,7 +372,7 @@ mod tests {
         for offset in [0, 4, 5, file_header::KIND, file_header::MACHINE] {
             let mut file = program_file();
             file[offset] += 1;
-            assert!(Program::parse(&file, LIMIT).is_none(), "{offset}");
+            assert!(is_refused(&file, LIMIT), "{offset}");
         }
     }
 

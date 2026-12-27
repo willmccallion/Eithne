@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use core::convert::Infallible;
 
 use abi::Errno;
+use kernel_core::fallible::try_collect;
 use kernel_core::file_system::NodeKind;
 use kernel_core::path::AbsolutePath;
 use uefi::boot::{MemoryType, exit_boot_services};
@@ -114,9 +115,11 @@ impl Machine<Firmware> {
         // SAFETY: the firmware is gone, and the direct map was just added.
         unsafe { frame::init(&map) }
             .map_err(|errno| BootError::Kernel("manage the memory", errno))?;
+        let firmware_memory = try_collect(firmware_regions(&map).map(Ok))
+            .map_err(|errno| BootError::Kernel("list the memory of the firmware", errno))?;
         Ok(self.advance(|stage| OwnMemory {
             image: stage.image,
-            firmware_memory: firmware_regions(&map).collect(),
+            firmware_memory,
         }))
     }
 }
@@ -134,7 +137,7 @@ impl Machine<OwnMemory> {
             .map_err(|error| BootError::Kernel("map its own image", Errno::from(error)))?;
 
         // The firmware may have put the memory of devices behind all other.
-        let devices = pci::scan();
+        let devices = pci::scan().map_err(|errno| BootError::Kernel("list the devices", errno))?;
         let framebuffer_end = self.framebuffer.as_ref().map(FramebufferInfo::end);
         let end = pci::memory_end(&devices).max(framebuffer_end.unwrap_or(PhysAddr::new(0)));
         // SAFETY: as above.
@@ -168,11 +171,15 @@ impl Machine<DevicesMapped> {
 impl Machine<Running> {
     fn run_first_program(self) -> Result<Infallible, BootError> {
         for path in DIRECTORIES {
-            fs::create(&AbsolutePath::root().join(path), NodeKind::Directory)
+            AbsolutePath::root()
+                .join(path)
+                .and_then(|path| fs::create(&path, NodeKind::Directory))
                 .map_err(|errno| BootError::Kernel("create the directories", errno))?;
         }
         self.programs.into_files();
-        let _first_task = process::start_first(&AbsolutePath::root().join(FIRST_PROGRAM))
+        let _first_task = AbsolutePath::root()
+            .join(FIRST_PROGRAM)
+            .and_then(|path| process::start_first(&path))
             .map_err(|errno| BootError::Kernel("start the first program", errno))?;
         println!(
             "[boot] {} pages of memory are free",

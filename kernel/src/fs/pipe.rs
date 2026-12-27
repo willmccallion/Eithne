@@ -4,6 +4,7 @@
 use alloc::sync::Arc;
 
 use abi::{Errno, Signal};
+use kernel_core::fallible::try_share;
 use kernel_core::ring_buffer::RingBuffer;
 
 use crate::mm::addr::PAGE_SIZE;
@@ -39,16 +40,16 @@ pub struct PipeReader(Arc<Pipe>);
 pub struct PipeWriter(Arc<Pipe>);
 
 /// Create a pipe.
-pub fn open_pipe() -> (PipeReader, PipeWriter) {
-    let pipe = Arc::new(Pipe {
+pub fn open_pipe() -> Result<(PipeReader, PipeWriter), Errno> {
+    let pipe = try_share(Pipe {
         state: IrqSpinlock::new(PipeState {
             unread: RingBuffer::new(),
             has_reader: true,
             has_writer: true,
         }),
         changed: WaitQueue::new(),
-    });
-    (PipeReader(Arc::clone(&pipe)), PipeWriter(pipe))
+    })?;
+    Ok((PipeReader(Arc::clone(&pipe)), PipeWriter(pipe)))
 }
 
 impl PipeReader {

@@ -7,6 +7,9 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::iter::{from_fn, successors};
 
+use abi::Errno;
+use kernel_core::fallible::try_collect;
+
 use crate::arch::port::Port;
 use crate::mm::addr::PhysAddr;
 use crate::println;
@@ -81,17 +84,17 @@ impl fmt::Display for PciAddress {
 }
 
 /// Find every device.
-pub fn scan() -> Vec<PciAddress> {
-    let devices: Vec<PciAddress> = (0..=u8::MAX)
+pub fn scan() -> Result<Vec<PciAddress>, Errno> {
+    let functions = (0..=u8::MAX)
         .flat_map(|bus| (0..DEVICES_PER_BUS).map(move |device| (bus, device)))
-        .flat_map(|(bus, device)| PciAddress::functions(bus, device))
-        .collect();
+        .flat_map(|(bus, device)| PciAddress::functions(bus, device));
+    let devices = try_collect(functions.map(Ok))?;
     for device in &devices {
         let PciId { vendor, device: id } = device.id();
         let class = device.read_u16(CLASS);
         println!("[pci] {device} vendor={vendor:#06x} device={id:#06x} class={class:#06x}");
     }
-    devices
+    Ok(devices)
 }
 
 /// The first address past the memory of all `devices`.

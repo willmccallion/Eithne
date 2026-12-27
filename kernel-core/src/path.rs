@@ -2,9 +2,13 @@
 
 use alloc::string::String;
 
+use abi::Errno;
+
+use crate::fallible::{try_append_text, try_copy_text};
+
 /// A path that starts at the root directory and goes straight to its end,
 /// without empty, `.` or `..` components.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct AbsolutePath {
     /// A slash before each component, so nothing for the root directory.
     text: String,
@@ -19,27 +23,38 @@ impl AbsolutePath {
         }
     }
 
+    /// Copies the path.
+    ///
+    /// # Errors
+    /// [`Errno::NoMemory`].
+    pub fn try_clone(&self) -> Result<Self, Errno> {
+        let text = try_copy_text(&self.text)?;
+        Ok(Self { text })
+    }
+
     /// What `path` means to a program whose working directory is `self`.
-    #[must_use]
-    pub fn join(&self, path: &str) -> Self {
+    ///
+    /// # Errors
+    /// [`Errno::NoMemory`].
+    pub fn join(&self, path: &str) -> Result<Self, Errno> {
         let mut joined = if path.starts_with('/') {
             Self::root()
         } else {
-            self.clone()
+            self.try_clone()?
         };
         for component in path.split('/') {
             match component {
                 "" | "." => {}
                 ".." => joined.leave(),
-                name => joined.enter(name),
+                name => joined.enter(name)?,
             }
         }
-        joined
+        Ok(joined)
     }
 
-    fn enter(&mut self, name: &str) {
-        self.text.push('/');
-        self.text.push_str(name);
+    fn enter(&mut self, name: &str) -> Result<(), Errno> {
+        try_append_text(&mut self.text, "/")?;
+        try_append_text(&mut self.text, name)
     }
 
     /// The parent of the root directory is the root directory itself.
@@ -58,15 +73,15 @@ impl AbsolutePath {
         }
     }
 
-    /// The directory that this is in, and its name there. `None` for the root
-    /// directory, which is in no other.
-    #[must_use]
-    pub fn split_last(&self) -> Option<(Self, &str)> {
-        let (directory, name) = self.text.rsplit_once('/')?;
-        let directory = Self {
-            text: String::from(directory),
-        };
-        Some((directory, name))
+    /// The directory that this is in, and its name there.
+    ///
+    /// # Errors
+    /// [`Errno::InvalidArgument`] for the root directory, which is in no other,
+    /// and [`Errno::NoMemory`].
+    pub fn split_last(&self) -> Result<(Self, &str), Errno> {
+        let (directory, name) = self.text.rsplit_once('/').ok_or(Errno::InvalidArgument)?;
+        let text = try_copy_text(directory)?;
+        Ok((Self { text }, name))
     }
 
     /// The names that lead here from `ancestor`. `None` if none do.
@@ -81,10 +96,11 @@ impl AbsolutePath {
 #[cfg(test)]
 mod tests {
     use super::AbsolutePath;
+    use abi::Errno;
     use std::vec::Vec;
 
     fn absolute(path: &str) -> AbsolutePath {
-        AbsolutePath::root().join(path)
+        AbsolutePath::root().join(path).unwrap()
     }
 
     fn components<'a>(path: &'a AbsolutePath, ancestor: &str) -> Option<Vec<&'a str>> {
@@ -93,12 +109,12 @@ mod tests {
 
     #[test]
     fn relative_paths_start_at_the_working_directory() {
-        assert_eq!(absolute("/home").join("a/b").as_str(), "/home/a/b");
+        assert_eq!(absolute("/home").join("a/b"), Ok(absolute("/home/a/b")));
     }
 
     #[test]
     fn absolute_paths_ignore_the_working_directory() {
-        assert_eq!(absolute("/home").join("/tmp").as_str(), "/tmp");
+        assert_eq!(absolute("/home").join("/tmp"), Ok(absolute("/tmp")));
     }
 
     #[test]
@@ -124,14 +140,15 @@ mod tests {
     #[test]
     fn a_path_splits_into_directory_and_name() {
         let path = absolute("/tmp/dir/file");
-        assert_eq!(path.split_last(), Some((absolute("/tmp/dir"), "file")));
+        assert_eq!(path.split_last(), Ok((absolute("/tmp/dir"), "file")));
         let path = absolute("/tmp");
-        assert_eq!(path.split_last(), Some((AbsolutePath::root(), "tmp")));
+        assert_eq!(path.split_last(), Ok((AbsolutePath::root(), "tmp")));
     }
 
     #[test]
     fn the_root_directory_has_no_name() {
-        assert_eq!(AbsolutePath::root().split_last(), None);
+        let split = AbsolutePath::root();
+        assert_eq!(split.split_last(), Err(Errno::InvalidArgument));
     }
 
     #[test]

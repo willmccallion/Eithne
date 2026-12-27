@@ -43,7 +43,7 @@ pub trait FileSystem: Sync {
     /// Lists a directory.
     ///
     /// # Errors
-    /// [`Errno::NotFound`] and [`Errno::NotADirectory`].
+    /// [`Errno::NotFound`], [`Errno::NotADirectory`] and [`Errno::NoMemory`].
     fn read_directory(&self, directory: NodeId) -> Result<Vec<DirEntry>, Errno>;
 
     /// Fills `target` from `offset` on, and returns how much it filled, which

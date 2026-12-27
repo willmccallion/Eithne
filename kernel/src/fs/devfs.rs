@@ -5,6 +5,7 @@ use core::iter::once;
 
 use abi::{DirEntry, Errno, FileType, Stat};
 use kernel_core::block_device::BlockDevice;
+use kernel_core::fallible::try_collect;
 use kernel_core::file_system::{FileSystem, NodeId, NodeKind};
 
 use crate::console;
@@ -99,10 +100,9 @@ impl FileSystem for DevFs {
 
     fn read_directory(&self, directory: NodeId) -> Result<Vec<DirEntry>, Errno> {
         require_directory(directory)?;
-        device_files()
-            .map(|file| DirEntry::new(file.node.0, file.device.file_type(), file.name))
-            .map(|entry| entry.ok_or(Errno::NameTooLong))
-            .collect()
+        try_collect(device_files().map(|file| {
+            DirEntry::new(file.node.0, file.device.file_type(), file.name).ok_or(Errno::NameTooLong)
+        }))
     }
 
     fn read_at(&self, node: NodeId, offset: u64, target: &mut [u8]) -> Result<usize, Errno> {

@@ -9,13 +9,13 @@ use core::ptr;
 use core::sync::atomic::{Ordering, fence};
 
 use crate::drivers::pci;
-use crate::drivers::traits::{BlockDevice, Driver, IoError};
 use crate::mm::addr::{PhysAddr, VirtAddr, phys_to_virt};
 use crate::mm::frame;
 use crate::println;
 use crate::sync::{IrqSpinlock, Once};
 
 use super::virtqueue::{SplitVirtqueue, VirtqBuf};
+use super::{BlockDevice, IoError};
 
 /// Red Hat's virtio vendor ID.
 const VIRTIO_VENDOR_ID: u16 = 0x1AF4;
@@ -335,22 +335,6 @@ impl VirtioBlkDevice {
             }
         }
 
-        Ok(())
-    }
-}
-
-impl Driver for VirtioBlkDevice {
-    fn name(&self) -> &'static str {
-        "virtio-blk"
-    }
-
-    fn init(&mut self) -> Result<(), IoError> {
-        Ok(()) // Already initialized during probe.
-    }
-
-    fn reset(&mut self) -> Result<(), IoError> {
-        let inner = self.inner.lock();
-        Self::write_status(inner.common_cfg, 0);
         Ok(())
     }
 }

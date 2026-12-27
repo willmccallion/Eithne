@@ -2,11 +2,10 @@ pub mod context;
 pub mod fd;
 pub mod process;
 pub mod round_robin;
-pub mod traits;
 pub mod user;
 
 pub use fd::FdTable;
-pub use traits::{Scheduler, TaskId};
+pub use process::TaskId;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 

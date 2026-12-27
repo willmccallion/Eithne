@@ -9,8 +9,7 @@ use crate::arch::paging::{AddressSpace, kernel_cr3};
 use crate::mm::PhysAddr;
 
 use super::fd::FdTable;
-use super::process::{Task, TaskState};
-use super::traits::{Scheduler, TaskId};
+use super::process::{Task, TaskId, TaskState};
 
 /// The first user process. Children whose parent ends are handed to it.
 const INIT_TASK_ID: TaskId = TaskId(2);
@@ -71,6 +70,11 @@ impl RoundRobinScheduler {
         let id = TaskId(self.next_id);
         self.next_id += 1;
         id
+    }
+
+    /// Let a new task take turns with the others.
+    pub fn add_task(&mut self, task: Task) {
+        self.queue.push_back(task);
     }
 
     /// Pop the first `Ready` task from the queue, skipping any `Blocked` tasks.
@@ -281,28 +285,5 @@ impl RoundRobinScheduler {
     /// Mutable access to the current task (used by fork/exec).
     pub const fn current_task_mut(&mut self) -> Option<&mut Task> {
         self.current.as_mut()
-    }
-
-    /// Immutable access to the current task.
-    pub const fn current_task(&self) -> Option<&Task> {
-        self.current.as_ref()
-    }
-}
-
-impl Scheduler for RoundRobinScheduler {
-    fn add_task(&mut self, task: Task) {
-        self.queue.push_back(task);
-    }
-    fn pick_next(&mut self) {}
-    fn yield_cpu(&mut self) {}
-    fn tick(&mut self) {}
-
-    fn remove_task(&mut self, id: TaskId) {
-        self.queue.retain(|t| t.id != id);
-        if let Some(ref mut cur) = self.current
-            && cur.id == id
-        {
-            cur.state = TaskState::Dead;
-        }
     }
 }

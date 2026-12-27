@@ -9,11 +9,11 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use abi::{DirEntry, Errno, FileType, NAME_MAX, OpenFlags, Stat};
+
 use crate::sync::IrqSpinlock;
 
-use super::traits::{
-    DirEntry, File, FileHandle, FileStat, FileSystem, FileType, FsError, OpenFlags,
-};
+use super::traits::{FileHandle, FileSystem};
 
 struct Inode {
     file_type: FileType,
@@ -40,51 +40,66 @@ struct RamFsInner {
 
 impl RamFsInner {
     /// Resolve an absolute path to an inode number.
-    fn resolve_path(&self, path: &str) -> Result<u64, FsError> {
+    fn resolve_path(&self, path: &str) -> Result<u64, Errno> {
         if !path.starts_with('/') {
-            return Err(FsError::InvalidPath);
+            return Err(Errno::InvalidArgument);
         }
         let mut ino: u64 = 0; // root
         for component in path.split('/').filter(|c| !c.is_empty()) {
             let inode = &self.inodes[ino as usize];
             if inode.file_type != FileType::Directory {
-                return Err(FsError::NotADirectory);
+                return Err(Errno::NotADirectory);
             }
-            ino = *inode.children.get(component).ok_or(FsError::NotFound)?;
+            ino = *inode.children.get(component).ok_or(Errno::NotFound)?;
         }
         Ok(ino)
     }
 
     /// Resolve a path to its parent directory inode and the final component name.
-    fn resolve_parent<'a>(&self, path: &'a str) -> Result<(u64, &'a str), FsError> {
+    fn resolve_parent<'a>(&self, path: &'a str) -> Result<(u64, &'a str), Errno> {
         if !path.starts_with('/') {
-            return Err(FsError::InvalidPath);
+            return Err(Errno::InvalidArgument);
         }
         let path = path.trim_end_matches('/');
         if path.is_empty() {
-            return Err(FsError::InvalidPath); // can't get parent of root
+            return Err(Errno::InvalidArgument); // can't get parent of root
         }
         let Some(pos) = path.rfind('/') else {
-            return Err(FsError::InvalidPath);
+            return Err(Errno::InvalidArgument);
         };
         let parent_path = if pos == 0 { "/" } else { &path[..pos] };
         let name = &path[pos + 1..];
         if name.is_empty() {
-            return Err(FsError::InvalidPath);
+            return Err(Errno::InvalidArgument);
         }
         let parent_ino = self.resolve_path(parent_path)?;
         Ok((parent_ino, name))
     }
 
-    /// Allocate a new inode and return its inode number.
-    fn alloc_inode(&mut self, file_type: FileType) -> u64 {
+    /// Create an empty file or directory inside `parent_ino` and return its
+    /// inode number.
+    fn create_child(
+        &mut self,
+        parent_ino: u64,
+        name: &str,
+        file_type: FileType,
+    ) -> Result<u64, Errno> {
+        if name.len() > NAME_MAX {
+            return Err(Errno::NameTooLong);
+        }
+        if self.inodes[parent_ino as usize].file_type != FileType::Directory {
+            return Err(Errno::NotADirectory);
+        }
         let ino = self.inodes.len() as u64;
         self.inodes.push(Inode {
             file_type,
             data: Vec::new(),
             children: BTreeMap::new(),
         });
-        ino
+        let _ = self.inodes[parent_ino as usize]
+            .children
+            .insert(String::from(name), ino);
+        Ok(ino)
     }
 }
 
@@ -114,33 +129,26 @@ impl FileSystem for RamFs {
         "ramfs"
     }
 
-    fn open(&self, path: &str, flags: OpenFlags) -> Result<FileHandle, FsError> {
+    fn open(&self, path: &str, flags: OpenFlags) -> Result<FileHandle, Errno> {
         let mut inner = self.inner.lock();
 
         let ino = match inner.resolve_path(path) {
             Ok(ino) => {
-                if flags.truncate {
+                if flags.contains(OpenFlags::TRUNCATE) {
                     inner.inodes[ino as usize].data.clear();
                 }
                 ino
             }
-            Err(FsError::NotFound) if flags.create => {
+            Err(Errno::NotFound) if flags.contains(OpenFlags::CREATE) => {
                 let (parent_ino, name) = inner.resolve_parent(path)?;
-                if inner.inodes[parent_ino as usize].file_type != FileType::Directory {
-                    return Err(FsError::NotADirectory);
-                }
-                let new_ino = inner.alloc_inode(FileType::Regular);
-                let _ = inner.inodes[parent_ino as usize]
-                    .children
-                    .insert(String::from(name), new_ino);
-                new_ino
+                inner.create_child(parent_ino, name, FileType::Regular)?
             }
             Err(e) => return Err(e),
         };
 
         let handle_id = inner.next_handle;
         inner.next_handle += 1;
-        let cursor = if flags.append {
+        let cursor = if flags.contains(OpenFlags::APPEND) {
             inner.inodes[ino as usize].data.len()
         } else {
             0
@@ -151,18 +159,18 @@ impl FileSystem for RamFs {
         Ok(FileHandle(handle_id))
     }
 
-    fn read(&self, handle: FileHandle, buf: &mut [u8]) -> Result<usize, FsError> {
+    fn read(&self, handle: FileHandle, buf: &mut [u8]) -> Result<usize, Errno> {
         let mut inner = self.inner.lock();
-        let file = inner.open_files.get(&handle.0).ok_or(FsError::NotFound)?;
-        if !file.flags.read {
-            return Err(FsError::PermissionDenied);
+        let file = inner.open_files.get(&handle.0).ok_or(Errno::NotFound)?;
+        if !file.flags.is_readable() {
+            return Err(Errno::PermissionDenied);
         }
         let ino = file.ino as usize;
         let cursor = file.cursor;
 
         let inode = &inner.inodes[ino];
         if inode.file_type == FileType::Directory {
-            return Err(FsError::IsADirectory);
+            return Err(Errno::IsADirectory);
         }
         let available = inode.data.len().saturating_sub(cursor);
         let to_read = buf.len().min(available);
@@ -177,18 +185,18 @@ impl FileSystem for RamFs {
         Ok(to_read)
     }
 
-    fn write(&self, handle: FileHandle, buf: &[u8]) -> Result<usize, FsError> {
+    fn write(&self, handle: FileHandle, buf: &[u8]) -> Result<usize, Errno> {
         let mut inner = self.inner.lock();
-        let file = inner.open_files.get(&handle.0).ok_or(FsError::NotFound)?;
-        if !file.flags.write {
-            return Err(FsError::PermissionDenied);
+        let file = inner.open_files.get(&handle.0).ok_or(Errno::NotFound)?;
+        if !file.flags.is_writable() {
+            return Err(Errno::PermissionDenied);
         }
         let ino = file.ino as usize;
         let cursor = file.cursor;
 
         let inode = &mut inner.inodes[ino];
         if inode.file_type == FileType::Directory {
-            return Err(FsError::IsADirectory);
+            return Err(Errno::IsADirectory);
         }
         let new_end = cursor + buf.len();
         if new_end > inode.data.len() {
@@ -204,18 +212,15 @@ impl FileSystem for RamFs {
         Ok(buf.len())
     }
 
-    fn close(&self, handle: FileHandle) -> Result<(), FsError> {
+    fn close(&self, handle: FileHandle) -> Result<(), Errno> {
         let mut inner = self.inner.lock();
-        let _ = inner
-            .open_files
-            .remove(&handle.0)
-            .ok_or(FsError::NotFound)?;
+        let _ = inner.open_files.remove(&handle.0).ok_or(Errno::NotFound)?;
         Ok(())
     }
 
-    fn dup(&self, handle: FileHandle) -> Result<FileHandle, FsError> {
+    fn dup(&self, handle: FileHandle) -> Result<FileHandle, Errno> {
         let mut inner = self.inner.lock();
-        let file = inner.open_files.get(&handle.0).ok_or(FsError::NotFound)?;
+        let file = inner.open_files.get(&handle.0).ok_or(Errno::NotFound)?;
         let new_file = OpenFile {
             ino: file.ino,
             cursor: file.cursor,
@@ -227,76 +232,58 @@ impl FileSystem for RamFs {
         Ok(FileHandle(new_id))
     }
 
-    fn stat(&self, path: &str) -> Result<FileStat, FsError> {
+    fn stat(&self, path: &str) -> Result<Stat, Errno> {
         let inner = self.inner.lock();
         let ino = inner.resolve_path(path)?;
         let inode = &inner.inodes[ino as usize];
-        Ok(FileStat {
-            file_type: inode.file_type,
-            size: inode.data.len() as u64,
-            inode: ino,
-        })
+        Ok(Stat::new(ino, inode.data.len() as u64, inode.file_type))
     }
 
-    fn readdir(&self, path: &str) -> Result<Vec<DirEntry>, FsError> {
+    fn readdir(&self, path: &str) -> Result<Vec<DirEntry>, Errno> {
         let inner = self.inner.lock();
         let ino = inner.resolve_path(path)?;
         let inode = &inner.inodes[ino as usize];
         if inode.file_type != FileType::Directory {
-            return Err(FsError::NotADirectory);
+            return Err(Errno::NotADirectory);
         }
-        let mut entries = Vec::with_capacity(inode.children.len());
-        for (name, &child_ino) in &inode.children {
-            let child = &inner.inodes[child_ino as usize];
-            let mut name_buf = [0u8; 256];
-            let name_bytes = name.as_bytes();
-            let copy_len = name_bytes.len().min(256);
-            name_buf[..copy_len].copy_from_slice(&name_bytes[..copy_len]);
-            entries.push(DirEntry {
-                name: name_buf,
-                name_len: copy_len,
-                file_type: child.file_type,
-                inode: child_ino,
-            });
-        }
-        Ok(entries)
+        inode
+            .children
+            .iter()
+            .map(|(name, &child_ino)| {
+                let file_type = inner.inodes[child_ino as usize].file_type;
+                DirEntry::new(child_ino, file_type, name).ok_or(Errno::NameTooLong)
+            })
+            .collect()
     }
 
-    fn mkdir(&self, path: &str) -> Result<(), FsError> {
+    fn mkdir(&self, path: &str) -> Result<(), Errno> {
         let mut inner = self.inner.lock();
         let (parent_ino, name) = inner.resolve_parent(path)?;
 
-        {
-            let parent = &inner.inodes[parent_ino as usize];
-            if parent.file_type != FileType::Directory {
-                return Err(FsError::NotADirectory);
-            }
-            if parent.children.contains_key(name) {
-                return Err(FsError::AlreadyExists);
-            }
-        }
-
-        let new_ino = inner.alloc_inode(FileType::Directory);
-        let _ = inner.inodes[parent_ino as usize]
+        if inner.inodes[parent_ino as usize]
             .children
-            .insert(String::from(name), new_ino);
+            .contains_key(name)
+        {
+            return Err(Errno::AlreadyExists);
+        }
+        let _ = inner.create_child(parent_ino, name, FileType::Directory)?;
         Ok(())
     }
 
-    fn unlink(&self, path: &str) -> Result<(), FsError> {
+    fn unlink(&self, path: &str) -> Result<(), Errno> {
         let mut inner = self.inner.lock();
         let (parent_ino, name) = inner.resolve_parent(path)?;
 
         let child_ino = {
             let parent = &inner.inodes[parent_ino as usize];
             if parent.file_type != FileType::Directory {
-                return Err(FsError::NotADirectory);
+                return Err(Errno::NotADirectory);
             }
-            *parent.children.get(name).ok_or(FsError::NotFound)?
+            *parent.children.get(name).ok_or(Errno::NotFound)?
         };
 
         if inner.inodes[child_ino as usize].file_type == FileType::Directory {
-            return Err(FsError::IsADirectory);
+            return Err(Errno::IsADirectory);
         }
 
         let _ = inner.inodes[parent_ino as usize].children.remove(name);

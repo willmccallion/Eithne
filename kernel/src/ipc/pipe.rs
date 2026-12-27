@@ -10,7 +10,7 @@ use alloc::collections::BTreeMap;
 
 use crate::sched;
 use crate::sync::{IrqSpinlock, Once};
-use crate::syscall::traits::SyscallError;
+use abi::Errno;
 
 /// Unique identifier for a pipe instance in the global table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -126,17 +126,14 @@ pub fn pipe_create() -> Option<(PipeHandle, PipeHandle)> {
 
 /// Read from a pipe. Blocks if the buffer is empty and writers still exist.
 /// Returns 0 (EOF) when all writers have closed.
-pub fn pipe_read(id: PipeId, buf: &mut [u8]) -> Result<usize, SyscallError> {
+pub fn pipe_read(id: PipeId, buf: &mut [u8]) -> Result<usize, Errno> {
     loop {
         // Phase 1: Try to read under the PIPES lock.
         let wake_tid: Option<u64>;
         {
-            let table = PIPES.get().ok_or(SyscallError::IoError)?;
+            let table = PIPES.get().ok_or(Errno::Io)?;
             let mut guard = table.lock();
-            let pipe = guard
-                .pipes
-                .get_mut(&id.0)
-                .ok_or(SyscallError::InvalidArgument)?;
+            let pipe = guard.pipes.get_mut(&id.0).ok_or(Errno::InvalidArgument)?;
 
             if pipe.count > 0 {
                 let n = pipe.read_into(buf);
@@ -156,7 +153,7 @@ pub fn pipe_read(id: PipeId, buf: &mut [u8]) -> Result<usize, SyscallError> {
             }
 
             // Must block. Record our TID so the writer can wake us.
-            let my_tid = sched::current_task_id().ok_or(SyscallError::IoError)?;
+            let my_tid = sched::current_task_id().ok_or(Errno::Io)?;
             pipe.blocked_reader = Some(my_tid.0);
         }
         // PIPES lock is dropped.
@@ -181,26 +178,23 @@ pub fn pipe_read(id: PipeId, buf: &mut [u8]) -> Result<usize, SyscallError> {
 
 /// Write to a pipe. Blocks if the buffer is full and readers still exist.
 /// Returns `BrokenPipe` when all readers have closed.
-pub fn pipe_write(id: PipeId, buf: &[u8]) -> Result<usize, SyscallError> {
+pub fn pipe_write(id: PipeId, buf: &[u8]) -> Result<usize, Errno> {
     let mut written = 0;
 
     while written < buf.len() {
         // Phase 1: Try to write under the PIPES lock.
         let wake_tid: Option<u64>;
         {
-            let table = PIPES.get().ok_or(SyscallError::IoError)?;
+            let table = PIPES.get().ok_or(Errno::Io)?;
             let mut guard = table.lock();
-            let pipe = guard
-                .pipes
-                .get_mut(&id.0)
-                .ok_or(SyscallError::InvalidArgument)?;
+            let pipe = guard.pipes.get_mut(&id.0).ok_or(Errno::InvalidArgument)?;
 
             // No readers — broken pipe. Send SIGPIPE to the writer.
             if pipe.readers == 0 {
                 if let Some(my_tid) = sched::current_task_id() {
                     let _ = sched::send_signal_to(my_tid, crate::ipc::signal::SIGPIPE);
                 }
-                return Err(SyscallError::BrokenPipe);
+                return Err(Errno::BrokenPipe);
             }
 
             if pipe.count < PIPE_BUF_SIZE {
@@ -216,7 +210,7 @@ pub fn pipe_write(id: PipeId, buf: &[u8]) -> Result<usize, SyscallError> {
             }
 
             // Buffer full — must block.
-            let my_tid = sched::current_task_id().ok_or(SyscallError::IoError)?;
+            let my_tid = sched::current_task_id().ok_or(Errno::Io)?;
             pipe.blocked_writer = Some(my_tid.0);
         }
         // PIPES lock dropped.

@@ -4,13 +4,8 @@ use alloc::vec::Vec;
 
 use core::sync::atomic::Ordering;
 
-use super::table::{
-    SYS_BRK, SYS_CHDIR, SYS_CLOSE, SYS_DUP2, SYS_EXECVE, SYS_EXIT, SYS_FORK, SYS_GETCWD,
-    SYS_GETPID, SYS_GETPPID, SYS_KILL, SYS_MKDIR, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_READDIR,
-    SYS_SIGACTION, SYS_SIGPROCMASK, SYS_STAT, SYS_UNLINK, SYS_WAIT4, SYS_WRITE,
-};
-use super::traits::{SyscallError, SyscallResult};
-use crate::fs::traits::{DirEntry, FileType, OpenFlags};
+use abi::{DirEntry, Errno, FileType, OpenFlags, Stat, Syscall, SyscallResult};
+
 use crate::mm::traits::PageMapper;
 use crate::sched::fd::FdKind;
 
@@ -20,46 +15,47 @@ const KERNEL_SPACE_START: usize = 0xFFFF_8000_0000_0000;
 /// Maximum path length we'll copy from user space.
 const PATH_MAX: usize = 4096;
 
-/// Dispatch a system call by number.
+/// Run a system call that does not need the saved register frame.
 ///
 /// Called from the arch-specific syscall entry point after saving registers.
-pub fn dispatch(num: usize, args: &[usize; 6]) -> SyscallResult {
-    match num {
-        SYS_READ => sys_read(args),
-        SYS_WRITE => sys_write(args),
-        SYS_OPEN => sys_open(args),
-        SYS_CLOSE => sys_close(args),
-        SYS_STAT => sys_stat(args),
-        SYS_BRK => sys_brk(args),
-        SYS_PIPE => sys_pipe(args),
-        SYS_DUP2 => sys_dup2(args),
-        SYS_FORK | SYS_EXECVE => unreachable!("handled in arch syscall layer"),
-        SYS_EXIT => sys_exit(args),
-        SYS_WAIT4 => sys_wait4(args),
-        SYS_MKDIR => sys_mkdir(args),
-        SYS_UNLINK => sys_unlink(args),
-        SYS_GETPID => sys_getpid(),
-        SYS_GETPPID => sys_getppid(),
-        SYS_GETCWD => sys_getcwd(args),
-        SYS_CHDIR => sys_chdir(args),
-        SYS_READDIR => sys_readdir(args),
-        SYS_KILL => sys_kill(args),
-        SYS_SIGACTION => sys_sigaction(args),
-        SYS_SIGPROCMASK => sys_sigprocmask(args),
-        _ => Err(SyscallError::InvalidSyscall),
+pub fn dispatch(call: Syscall, args: &[usize; 6]) -> SyscallResult {
+    match call {
+        Syscall::Read => sys_read(args),
+        Syscall::Write => sys_write(args),
+        Syscall::Open => sys_open(args),
+        Syscall::Close => sys_close(args),
+        Syscall::Stat => sys_stat(args),
+        Syscall::Brk => sys_brk(args),
+        Syscall::Pipe => sys_pipe(args),
+        Syscall::Dup2 => sys_dup2(args),
+        Syscall::Fork | Syscall::Execve | Syscall::SigReturn => {
+            unreachable!("handled in arch syscall layer")
+        }
+        Syscall::Exit => sys_exit(args),
+        Syscall::Wait4 => sys_wait4(args),
+        Syscall::MkDir => sys_mkdir(args),
+        Syscall::Unlink => sys_unlink(args),
+        Syscall::GetPid => sys_getpid(),
+        Syscall::GetPpid => sys_getppid(),
+        Syscall::GetCwd => sys_getcwd(args),
+        Syscall::ChDir => sys_chdir(args),
+        Syscall::ReadDir => sys_readdir(args),
+        Syscall::Kill => sys_kill(args),
+        Syscall::SigAction => sys_sigaction(args),
+        Syscall::SigProcMask => sys_sigprocmask(args),
     }
 }
 
 /// Validate that a user pointer is in user address space.
-const fn validate_user_ptr(ptr: usize) -> Result<(), SyscallError> {
+const fn validate_user_ptr(ptr: usize) -> Result<(), Errno> {
     if ptr == 0 || ptr >= KERNEL_SPACE_START {
-        return Err(SyscallError::InvalidArgument);
+        return Err(Errno::InvalidArgument);
     }
     Ok(())
 }
 
 /// Copy a NUL-terminated path string from user space.
-pub fn copy_path_from_user(ptr: usize) -> Result<String, SyscallError> {
+pub fn copy_path_from_user(ptr: usize) -> Result<String, Errno> {
     validate_user_ptr(ptr)?;
 
     let mut path = String::new();
@@ -67,7 +63,7 @@ pub fn copy_path_from_user(ptr: usize) -> Result<String, SyscallError> {
     for i in 0..PATH_MAX {
         let addr = ptr + i;
         if addr >= KERNEL_SPACE_START {
-            return Err(SyscallError::InvalidArgument);
+            return Err(Errno::InvalidArgument);
         }
         let byte = unsafe { *base.add(i) };
         if byte == 0 {
@@ -77,7 +73,7 @@ pub fn copy_path_from_user(ptr: usize) -> Result<String, SyscallError> {
     }
 
     if path.is_empty() {
-        return Err(SyscallError::InvalidArgument);
+        return Err(Errno::InvalidArgument);
     }
 
     Ok(path)
@@ -87,15 +83,14 @@ pub fn copy_path_from_user(ptr: usize) -> Result<String, SyscallError> {
 ///
 /// If the path is relative (doesn't start with '/'), it is resolved against
 /// the current task's working directory. Handles "." and ".." components.
-fn copy_and_resolve_path(ptr: usize) -> Result<String, SyscallError> {
+fn copy_and_resolve_path(ptr: usize) -> Result<String, Errno> {
     let raw = copy_path_from_user(ptr)?;
     if raw.starts_with('/') {
         return Ok(raw);
     }
     // Resolve relative path against CWD.
-    let cwd = crate::sched::with_current_task(|task| {
-        task.cwd.clone().ok_or(SyscallError::InvalidArgument)
-    })?;
+    let cwd =
+        crate::sched::with_current_task(|task| task.cwd.clone().ok_or(Errno::InvalidArgument))?;
     let mut parts: Vec<&str> = cwd.split('/').filter(|s| !s.is_empty()).collect();
     for component in raw.split('/') {
         match component {
@@ -114,21 +109,6 @@ fn copy_and_resolve_path(ptr: usize) -> Result<String, SyscallError> {
         resolved.push_str(part);
     }
     Ok(resolved)
-}
-
-/// Convert Linux O_* flags integer to our OpenFlags.
-///
-/// Linux flags: O_RDONLY=0, O_WRONLY=1, O_RDWR=2, O_CREAT=0x40,
-/// O_TRUNC=0x200, O_APPEND=0x400.
-const fn linux_flags_to_open_flags(flags: usize) -> OpenFlags {
-    let access = flags & 0x3;
-    OpenFlags {
-        read: access == 0 || access == 2,  // O_RDONLY or O_RDWR
-        write: access == 1 || access == 2, // O_WRONLY or O_RDWR
-        create: flags & 0x40 != 0,         // O_CREAT
-        truncate: flags & 0x200 != 0,      // O_TRUNC
-        append: flags & 0x400 != 0,        // O_APPEND
-    }
 }
 
 /// Default stdin: blocking read from the serial console.
@@ -204,7 +184,7 @@ fn sys_read(args: &[usize; 6]) -> SyscallResult {
                 0 => default_stdin_read(ptr, len),
                 // fd 1/2 are not readable; any other fd is unreachable
                 // (get_kind returns Err for unknown fds).
-                _ => Err(SyscallError::InvalidArgument),
+                _ => Err(Errno::InvalidArgument),
             }
         }
     }
@@ -240,7 +220,7 @@ fn sys_write(args: &[usize; 6]) -> SyscallResult {
                 1 | 2 => default_console_write(ptr, len),
                 // fd 0 is not writable; any other fd is unreachable
                 // (get_kind returns Err for unknown fds).
-                _ => Err(SyscallError::InvalidArgument),
+                _ => Err(Errno::InvalidArgument),
             }
         }
     }
@@ -249,7 +229,7 @@ fn sys_write(args: &[usize; 6]) -> SyscallResult {
 /// `sys_open(path_ptr, flags, mode) -> fd`
 fn sys_open(args: &[usize; 6]) -> SyscallResult {
     let path = copy_and_resolve_path(args[0])?;
-    let flags = linux_flags_to_open_flags(args[1]);
+    let flags = OpenFlags::from_bits(args[1] as u32);
 
     let handle = crate::fs::vfs::open(&path, flags)?;
     let fd = crate::sched::with_current_fd_table(|fdt| fdt.alloc_fd(handle))?;
@@ -287,8 +267,7 @@ fn sys_pipe(args: &[usize; 6]) -> SyscallResult {
     let fds_ptr = args[0];
     validate_user_ptr(fds_ptr)?;
 
-    let (read_handle, write_handle) =
-        crate::ipc::pipe::pipe_create().ok_or(SyscallError::NoMemory)?;
+    let (read_handle, write_handle) = crate::ipc::pipe::pipe_create().ok_or(Errno::NoMemory)?;
 
     let read_fd = crate::sched::with_current_fd_table(|fdt| fdt.alloc_fd_pipe(read_handle))?;
 
@@ -319,7 +298,7 @@ fn sys_dup2(args: &[usize; 6]) -> SyscallResult {
     let new_fd = args[1];
 
     if new_fd >= 256 {
-        return Err(SyscallError::InvalidArgument);
+        return Err(Errno::InvalidArgument);
     }
 
     if old_fd == new_fd {
@@ -334,12 +313,12 @@ fn sys_dup2(args: &[usize; 6]) -> SyscallResult {
     // This must happen outside the scheduler lock for VFS (acquires VFS lock).
     let source_kind = crate::sched::with_current_fd_table(|fdt| {
         let kind = fdt.get_kind(old_fd)?;
-        kind.ok_or(SyscallError::InvalidArgument)
+        kind.ok_or(Errno::InvalidArgument)
     })?;
 
     let new_kind = match source_kind {
         FdKind::Vfs(h) => {
-            let new_h = crate::fs::vfs::dup(h).map_err(|_| SyscallError::IoError)?;
+            let new_h = crate::fs::vfs::dup(h).map_err(|_| Errno::Io)?;
             FdKind::Vfs(new_h)
         }
         FdKind::Pipe(h) => {
@@ -369,19 +348,7 @@ fn sys_dup2(args: &[usize; 6]) -> SyscallResult {
     Ok(new_fd)
 }
 
-// `sys_stat(path_ptr, statbuf_ptr) -> 0`
-// Simplified Linux-compatible stat struct written to user space.
-//
-// We only fill in the fields our VFS provides; the rest are zeroed.
-#[repr(C)]
-struct UserStat {
-    st_ino: u64,
-    st_mode: u32,
-    _pad0: u32,
-    st_size: u64,
-    _pad1: [u8; 128], // remaining fields zeroed
-}
-
+/// `sys_stat(path_ptr, statbuf_ptr) -> 0`
 fn sys_stat(args: &[usize; 6]) -> SyscallResult {
     let path = copy_and_resolve_path(args[0])?;
     let statbuf = args[1];
@@ -390,28 +357,9 @@ fn sys_stat(args: &[usize; 6]) -> SyscallResult {
 
     let stat = crate::fs::vfs::stat(&path)?;
 
-    // Convert FileType to a Linux st_mode value (type bits only).
-    let mode: u32 = match stat.file_type {
-        FileType::Regular => 0o100644,     // S_IFREG | 0644
-        FileType::Directory => 0o040755,   // S_IFDIR | 0755
-        FileType::Symlink => 0o120777,     // S_IFLNK | 0777
-        FileType::CharDevice => 0o020666,  // S_IFCHR | 0666
-        FileType::BlockDevice => 0o060660, // S_IFBLK | 0660
-        FileType::Pipe => 0o010644,        // S_IFIFO | 0644
-        FileType::Socket => 0o140755,      // S_IFSOCK | 0755
-    };
-
-    let user_stat = UserStat {
-        st_ino: stat.inode,
-        st_mode: mode,
-        _pad0: 0,
-        st_size: stat.size,
-        _pad1: [0u8; 128],
-    };
-
-    let dst = statbuf as *mut UserStat;
+    let dst = statbuf as *mut Stat;
     unsafe {
-        dst.write(user_stat);
+        dst.write(stat);
     }
 
     Ok(0)
@@ -431,20 +379,7 @@ fn sys_unlink(args: &[usize; 6]) -> SyscallResult {
     Ok(0)
 }
 
-// `sys_readdir(path_ptr, buf_ptr, buf_len) -> bytes_written`
-//
-// Custom syscall (uses getdents64 number 217).
-// Writes a sequence of UserDirEntry structs to the user buffer.
-
-#[repr(C)]
-struct UserDirEntry {
-    d_ino: u64,
-    d_type: u8,
-    d_name_len: u8,
-    _pad: [u8; 6],
-    d_name: [u8; 256],
-}
-
+/// `sys_readdir(path_ptr, buf_ptr, buf_len) -> bytes_written`
 fn sys_readdir(args: &[usize; 6]) -> SyscallResult {
     let path = copy_and_resolve_path(args[0])?;
     let buf_ptr = args[1];
@@ -453,41 +388,16 @@ fn sys_readdir(args: &[usize; 6]) -> SyscallResult {
     validate_user_ptr(buf_ptr)?;
 
     let entries = crate::fs::vfs::readdir(&path)?;
-    let entry_size = core::mem::size_of::<UserDirEntry>();
-    let max_entries = buf_len / entry_size;
+    let count = entries.len().min(buf_len / size_of::<DirEntry>());
 
-    let mut written = 0usize;
-    for (i, entry) in entries.iter().enumerate() {
-        if i >= max_entries {
-            break;
-        }
-
-        let d_type: u8 = match entry.file_type {
-            FileType::Regular => 8,     // DT_REG
-            FileType::Directory => 4,   // DT_DIR
-            FileType::Symlink => 10,    // DT_LNK
-            FileType::CharDevice => 2,  // DT_CHR
-            FileType::BlockDevice => 6, // DT_BLK
-            FileType::Pipe => 1,        // DT_FIFO
-            FileType::Socket => 12,     // DT_SOCK
-        };
-
-        let user_entry = UserDirEntry {
-            d_ino: entry.inode,
-            d_type,
-            d_name_len: entry.name_len as u8,
-            _pad: [0u8; 6],
-            d_name: entry.name,
-        };
-
-        let dst = (buf_ptr + i * entry_size) as *mut UserDirEntry;
+    let dst = buf_ptr as *mut DirEntry;
+    for (i, entry) in entries[..count].iter().enumerate() {
         unsafe {
-            dst.write(user_entry);
+            dst.add(i).write_unaligned(*entry);
         }
-        written += entry_size;
     }
 
-    Ok(written)
+    Ok(count * size_of::<DirEntry>())
 }
 
 /// `sys_exit(code)`
@@ -498,7 +408,7 @@ fn sys_exit(args: &[usize; 6]) -> SyscallResult {
 
 /// `sys_getpid() -> pid`
 fn sys_getpid() -> SyscallResult {
-    let tid = crate::sched::current_task_id().ok_or(SyscallError::IoError)?;
+    let tid = crate::sched::current_task_id().ok_or(Errno::Io)?;
     Ok(tid.0 as usize)
 }
 
@@ -514,15 +424,14 @@ fn sys_getcwd(args: &[usize; 6]) -> SyscallResult {
 
     validate_user_ptr(buf_ptr)?;
 
-    let cwd = crate::sched::with_current_task(|task| {
-        task.cwd.clone().ok_or(SyscallError::InvalidArgument)
-    })?;
+    let cwd =
+        crate::sched::with_current_task(|task| task.cwd.clone().ok_or(Errno::InvalidArgument))?;
 
     let cwd_bytes = cwd.as_bytes();
     let needed = cwd_bytes.len() + 1; // +1 for NUL
 
     if buf_len < needed {
-        return Err(SyscallError::InvalidArgument);
+        return Err(Errno::InvalidArgument);
     }
 
     let dst = buf_ptr as *mut u8;
@@ -540,8 +449,8 @@ fn sys_chdir(args: &[usize; 6]) -> SyscallResult {
 
     // Verify the path is a directory.
     let stat = crate::fs::vfs::stat(&path)?;
-    if stat.file_type != crate::fs::traits::FileType::Directory {
-        return Err(SyscallError::NotADirectory);
+    if stat.file_type != FileType::Directory {
+        return Err(Errno::NotADirectory);
     }
 
     crate::sched::with_current_task(|task| {
@@ -587,14 +496,14 @@ fn sys_kill(args: &[usize; 6]) -> SyscallResult {
     let sig = args[1] as u8;
 
     if sig == 0 || (sig as usize) >= crate::ipc::signal::NSIG {
-        return Err(SyscallError::InvalidArgument);
+        return Err(Errno::InvalidArgument);
     }
 
     let tid = crate::sched::traits::TaskId(pid);
     if crate::sched::send_signal_to(tid, sig) {
         Ok(0)
     } else {
-        Err(SyscallError::NotFound)
+        Err(Errno::NotFound)
     }
 }
 
@@ -608,11 +517,11 @@ fn sys_sigaction(args: &[usize; 6]) -> SyscallResult {
 
     // Validate signal number.
     if sig == 0 || (sig as usize) >= NSIG {
-        return Err(SyscallError::InvalidArgument);
+        return Err(Errno::InvalidArgument);
     }
     // Cannot change disposition of SIGKILL.
     if sig == SIGKILL {
-        return Err(SyscallError::InvalidArgument);
+        return Err(Errno::InvalidArgument);
     }
 
     // Read the new action from user space (if provided).
@@ -630,7 +539,7 @@ fn sys_sigaction(args: &[usize; 6]) -> SyscallResult {
 
     // Under scheduler lock: swap action.
     let old_action = crate::sched::with_current_task(|task| {
-        let sig_state = task.signals.as_mut().ok_or(SyscallError::InvalidArgument)?;
+        let sig_state = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
 
         let old = sig_state.actions[sig as usize];
 
@@ -675,7 +584,7 @@ fn sys_sigprocmask(args: &[usize; 6]) -> SyscallResult {
     let oldset_ptr = args[2];
 
     if how > SIG_SETMASK {
-        return Err(SyscallError::InvalidArgument);
+        return Err(Errno::InvalidArgument);
     }
 
     // Read the new mask from user space (if provided).
@@ -688,7 +597,7 @@ fn sys_sigprocmask(args: &[usize; 6]) -> SyscallResult {
 
     // Under scheduler lock: read old mask, apply new mask.
     let old_mask = crate::sched::with_current_task(|task| {
-        let sig_state = task.signals.as_mut().ok_or(SyscallError::InvalidArgument)?;
+        let sig_state = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
 
         let old = sig_state.blocked;
 
@@ -748,7 +657,7 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
         // Growing: allocate and map new pages.
         let mut addr = cur_brk;
         while addr < new_brk {
-            let frame = crate::mm::frame::alloc_frame().ok_or(SyscallError::NoMemory)?;
+            let frame = crate::mm::frame::alloc_frame().ok_or(Errno::NoMemory)?;
 
             // Zero the frame.
             unsafe {
@@ -758,10 +667,10 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
 
             // Map into the current task's address space.
             let result = crate::sched::with_current_task(|task| {
-                let aspace = task.aspace.as_mut().ok_or(SyscallError::InvalidArgument)?;
+                let aspace = task.aspace.as_mut().ok_or(Errno::InvalidArgument)?;
                 aspace
                     .map(VirtAddr::new(addr), frame, PageFlags::USER_RW)
-                    .map_err(|_| SyscallError::NoMemory)?;
+                    .map_err(|_| Errno::NoMemory)?;
                 Ok(())
             });
 
@@ -783,7 +692,7 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
         let mut addr = new_brk;
         while addr < cur_brk {
             let _ = crate::sched::with_current_task(|task| {
-                let aspace = task.aspace.as_mut().ok_or(SyscallError::InvalidArgument)?;
+                let aspace = task.aspace.as_mut().ok_or(Errno::InvalidArgument)?;
                 match aspace.unmap(VirtAddr::new(addr)) {
                     Ok(phys) => {
                         crate::mm::frame::dealloc_frame(phys);

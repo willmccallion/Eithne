@@ -3,9 +3,10 @@
 #![no_std]
 #![no_main]
 
+use libsys::OpenFlags;
 use libsys::io::{print, print_bytes, print_error, println};
 use libsys::path::bytes_to_str;
-use libsys::syscall::{O_CREAT, O_TRUNC, O_WRONLY, sys_close, sys_exit, sys_open, sys_write};
+use libsys::syscall::{sys_close, sys_exit, sys_open, sys_write};
 
 /// Extract the argument at `index` from the argv array.
 const unsafe fn get_arg(argv: *const *const u8, index: usize) -> Option<&'static [u8]> {
@@ -37,7 +38,10 @@ extern "C" fn main(argc: usize, argv: *const *const u8) -> ! {
     };
     let path_str = bytes_to_str(path);
 
-    let fd = sys_open(path_str, O_WRONLY | O_CREAT | O_TRUNC);
+    let fd = sys_open(
+        path_str,
+        OpenFlags::WRITE_ONLY | OpenFlags::CREATE | OpenFlags::TRUNCATE,
+    );
     if fd < 0 {
         print("write: ");
         print_bytes(path);

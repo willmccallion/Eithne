@@ -11,6 +11,8 @@ pub use traits::{Scheduler, TaskId};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use abi::Errno;
+
 use crate::sync::{IrqSpinlock, Once};
 use context::yield_now;
 use process::Task;
@@ -63,17 +65,13 @@ pub fn spawn_user_from_elf(elf_data: &[u8]) -> Option<TaskId> {
 ///
 /// The scheduler lock is held for the duration of the closure. The closure
 /// must NOT call back into the scheduler (no blocking, yielding, etc.).
-pub fn with_current_fd_table<F, R>(f: F) -> Result<R, crate::syscall::traits::SyscallError>
+pub fn with_current_fd_table<F, R>(f: F) -> Result<R, Errno>
 where
-    F: FnOnce(&mut FdTable) -> Result<R, crate::syscall::traits::SyscallError>,
+    F: FnOnce(&mut FdTable) -> Result<R, Errno>,
 {
-    let sched = SCHEDULER
-        .get()
-        .ok_or(crate::syscall::traits::SyscallError::IoError)?;
+    let sched = SCHEDULER.get().ok_or(Errno::Io)?;
     let mut guard = sched.lock();
-    let fdt = guard
-        .current_fd_table()
-        .ok_or(crate::syscall::traits::SyscallError::InvalidArgument)?;
+    let fdt = guard.current_fd_table().ok_or(Errno::InvalidArgument)?;
     f(fdt)
 }
 
@@ -140,17 +138,13 @@ pub fn current_task_id() -> Option<TaskId> {
 /// Run a closure with mutable access to the current task.
 ///
 /// The scheduler lock is held for the duration of the closure.
-pub fn with_current_task<F, R>(f: F) -> Result<R, crate::syscall::traits::SyscallError>
+pub fn with_current_task<F, R>(f: F) -> Result<R, Errno>
 where
-    F: FnOnce(&mut process::Task) -> Result<R, crate::syscall::traits::SyscallError>,
+    F: FnOnce(&mut process::Task) -> Result<R, Errno>,
 {
-    let sched = SCHEDULER
-        .get()
-        .ok_or(crate::syscall::traits::SyscallError::IoError)?;
+    let sched = SCHEDULER.get().ok_or(Errno::Io)?;
     let mut guard = sched.lock();
-    let task = guard
-        .current_task_mut()
-        .ok_or(crate::syscall::traits::SyscallError::InvalidArgument)?;
+    let task = guard.current_task_mut().ok_or(Errno::InvalidArgument)?;
     f(task)
 }
 
@@ -244,14 +238,13 @@ pub fn exit_current_with_code(code: i32) -> ! {
 ///
 /// If `child_pid` is `u64::MAX`, waits for any child.
 /// Returns `Err(NoChildren)` if the caller has no children.
-pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), crate::syscall::traits::SyscallError> {
-    use crate::syscall::traits::SyscallError;
+pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), Errno> {
     loop {
         let should_block = {
-            let sched = SCHEDULER.get().ok_or(SyscallError::IoError)?;
+            let sched = SCHEDULER.get().ok_or(Errno::Io)?;
             let mut guard = sched.lock();
 
-            let my_id = guard.current_id().ok_or(SyscallError::IoError)?;
+            let my_id = guard.current_id().ok_or(Errno::Io)?;
 
             // Try to collect a zombie child.
             if let Some((tid, status)) = guard.collect_zombie(my_id, child_pid) {
@@ -260,7 +253,7 @@ pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), crate::syscall::trai
 
             // No zombie — check if we have any children at all.
             if !guard.has_children(my_id) {
-                return Err(SyscallError::NoChildren);
+                return Err(Errno::NoChildren);
             }
 
             // Block this task; it will be woken when a child exits.
@@ -279,7 +272,7 @@ pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), crate::syscall::trai
             crate::ipc::signal::has_pending_signal_locked(&mut guard)
         });
         if has_signal {
-            return Err(SyscallError::Interrupted);
+            return Err(Errno::Interrupted);
         }
         // Otherwise loop to re-check for zombies.
     }
@@ -322,9 +315,7 @@ pub fn block_current_if(should_block: impl FnOnce() -> bool) {
 ///
 /// Used by blocking syscalls (pipe read/write, serial read, waitpid) to
 /// support signal interruption with EINTR.
-pub fn block_current_if_interruptible(
-    should_block: impl FnOnce() -> bool,
-) -> Result<(), crate::syscall::traits::SyscallError> {
+pub fn block_current_if_interruptible(should_block: impl FnOnce() -> bool) -> Result<(), Errno> {
     let pending = {
         let Some(sched) = SCHEDULER.get() else {
             return Ok(());
@@ -349,7 +340,7 @@ pub fn block_current_if_interruptible(
     });
 
     if has_signal {
-        Err(crate::syscall::traits::SyscallError::Interrupted)
+        Err(Errno::Interrupted)
     } else {
         Ok(())
     }

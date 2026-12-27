@@ -6,49 +6,18 @@
 //!   RAX = return value (negative errno on error)
 
 use core::arch::asm;
+use core::mem::MaybeUninit;
 
-// Syscall numbers (must match kernel/src/syscall/table.rs).
-const SYS_READ: usize = 0;
-const SYS_WRITE: usize = 1;
-const SYS_OPEN: usize = 2;
-const SYS_CLOSE: usize = 3;
-const SYS_STAT: usize = 4;
-const SYS_FORK: usize = 57;
-const SYS_EXECVE: usize = 59;
-const SYS_EXIT: usize = 60;
-const SYS_WAIT4: usize = 61;
-const SYS_MKDIR: usize = 83;
-const SYS_UNLINK: usize = 87;
-const SYS_SIGACTION: usize = 13;
-const SYS_PIPE: usize = 22;
-const SYS_DUP2: usize = 33;
-const SYS_KILL: usize = 62;
-const SYS_CHDIR: usize = 80;
-const SYS_BRK: usize = 12;
-const SYS_READDIR: usize = 217;
-
-/// Open file for reading only.
-pub const O_RDONLY: usize = 0;
-/// Open file for writing only.
-pub const O_WRONLY: usize = 1;
-/// Create the file if it does not exist.
-pub const O_CREAT: usize = 0x40;
-/// Truncate the file to zero length on open.
-pub const O_TRUNC: usize = 0x200;
-/// Append writes to the end of the file.
-pub const O_APPEND: usize = 0x400;
-
-/// Linux directory entry type for directories.
-pub const DT_DIR: u8 = 4;
+use abi::{DirEntry, Errno, OpenFlags, Stat, Syscall, decode_result};
 
 #[allow(clippy::inline_always)]
 #[inline(always)]
-unsafe fn syscall0(num: usize) -> isize {
+unsafe fn syscall0(call: Syscall) -> isize {
     let ret: isize;
     unsafe {
         asm!(
             "syscall",
-            inlateout("rax") num as isize => ret,
+            inlateout("rax") call.number() as isize => ret,
             out("rcx") _,
             out("r11") _,
             options(nostack),
@@ -59,12 +28,12 @@ unsafe fn syscall0(num: usize) -> isize {
 
 #[allow(clippy::inline_always)]
 #[inline(always)]
-unsafe fn syscall1(num: usize, a1: usize) -> isize {
+unsafe fn syscall1(call: Syscall, a1: usize) -> isize {
     let ret: isize;
     unsafe {
         asm!(
             "syscall",
-            inlateout("rax") num as isize => ret,
+            inlateout("rax") call.number() as isize => ret,
             in("rdi") a1,
             out("rcx") _,
             out("r11") _,
@@ -76,12 +45,12 @@ unsafe fn syscall1(num: usize, a1: usize) -> isize {
 
 #[allow(clippy::inline_always)]
 #[inline(always)]
-unsafe fn syscall2(num: usize, a1: usize, a2: usize) -> isize {
+unsafe fn syscall2(call: Syscall, a1: usize, a2: usize) -> isize {
     let ret: isize;
     unsafe {
         asm!(
             "syscall",
-            inlateout("rax") num as isize => ret,
+            inlateout("rax") call.number() as isize => ret,
             in("rdi") a1,
             in("rsi") a2,
             out("rcx") _,
@@ -94,12 +63,12 @@ unsafe fn syscall2(num: usize, a1: usize, a2: usize) -> isize {
 
 #[allow(clippy::inline_always)]
 #[inline(always)]
-unsafe fn syscall3(num: usize, a1: usize, a2: usize, a3: usize) -> isize {
+unsafe fn syscall3(call: Syscall, a1: usize, a2: usize, a3: usize) -> isize {
     let ret: isize;
     unsafe {
         asm!(
             "syscall",
-            inlateout("rax") num as isize => ret,
+            inlateout("rax") call.number() as isize => ret,
             in("rdi") a1,
             in("rsi") a2,
             in("rdx") a3,
@@ -113,66 +82,88 @@ unsafe fn syscall3(num: usize, a1: usize, a2: usize, a3: usize) -> isize {
 
 /// Read from a file descriptor into `buf`. Returns bytes read or negative errno.
 pub fn sys_read(fd: usize, buf: &mut [u8]) -> isize {
-    unsafe { syscall3(SYS_READ, fd, buf.as_mut_ptr() as usize, buf.len()) }
+    unsafe { syscall3(Syscall::Read, fd, buf.as_mut_ptr() as usize, buf.len()) }
 }
 
 /// Write `buf` to a file descriptor. Returns bytes written or negative errno.
 #[must_use]
 pub fn sys_write(fd: usize, buf: &[u8]) -> isize {
-    unsafe { syscall3(SYS_WRITE, fd, buf.as_ptr() as usize, buf.len()) }
+    unsafe { syscall3(Syscall::Write, fd, buf.as_ptr() as usize, buf.len()) }
 }
 
 /// Open a file by path. Returns file descriptor or negative errno.
 #[must_use]
-pub fn sys_open(path: &str, flags: usize) -> isize {
+pub fn sys_open(path: &str, flags: OpenFlags) -> isize {
     with_cstr(path, |ptr| unsafe {
-        syscall2(SYS_OPEN, ptr as usize, flags)
+        syscall2(Syscall::Open, ptr as usize, flags.bits() as usize)
     })
 }
 
 /// Close a file descriptor.
 #[must_use]
 pub fn sys_close(fd: usize) -> isize {
-    unsafe { syscall1(SYS_CLOSE, fd) }
+    unsafe { syscall1(Syscall::Close, fd) }
 }
 
-/// Get file status. Returns 0 on success or negative errno.
-pub fn sys_stat(path: &str, statbuf: &mut StatBuf) -> isize {
-    with_cstr(path, |ptr| unsafe {
-        syscall2(SYS_STAT, ptr as usize, statbuf as *mut StatBuf as usize)
-    })
+/// Get the metadata of the file at `path`.
+///
+/// # Errors
+///
+/// Returns the kernel's error if the path cannot be resolved.
+pub fn sys_stat(path: &str) -> Result<Stat, Errno> {
+    let mut stat = MaybeUninit::<Stat>::uninit();
+    let returned = with_cstr(path, |ptr| unsafe {
+        syscall2(Syscall::Stat, ptr as usize, stat.as_mut_ptr() as usize)
+    });
+    let _ = decode_result(returned as usize)?;
+    // SAFETY: the kernel fills in the whole structure when the call succeeds.
+    Ok(unsafe { stat.assume_init() })
 }
 
 /// Create a directory. Returns 0 on success or negative errno.
 #[must_use]
 pub fn sys_mkdir(path: &str) -> isize {
     with_cstr(path, |ptr| unsafe {
-        syscall2(SYS_MKDIR, ptr as usize, 0o755)
+        syscall2(Syscall::MkDir, ptr as usize, 0o755)
     })
 }
 
 /// Remove a file. Returns 0 on success or negative errno.
 #[must_use]
 pub fn sys_unlink(path: &str) -> isize {
-    with_cstr(path, |ptr| unsafe { syscall1(SYS_UNLINK, ptr as usize) })
+    with_cstr(path, |ptr| unsafe {
+        syscall1(Syscall::Unlink, ptr as usize)
+    })
 }
 
-/// Read directory entries. Returns bytes of entries or negative errno.
-pub fn sys_readdir(path: &str, buf: &mut [u8]) -> isize {
-    with_cstr(path, |ptr| unsafe {
+/// Read the entries of the directory at `path` into `buffer`.
+///
+/// Entries that do not fit in `buffer` are left out.
+///
+/// # Errors
+///
+/// Returns the kernel's error if the path is not a readable directory.
+pub fn sys_readdir<'a>(
+    path: &str,
+    buffer: &'a mut [MaybeUninit<DirEntry>],
+) -> Result<&'a [DirEntry], Errno> {
+    let returned = with_cstr(path, |ptr| unsafe {
         syscall3(
-            SYS_READDIR,
+            Syscall::ReadDir,
             ptr as usize,
-            buf.as_mut_ptr() as usize,
-            buf.len(),
+            buffer.as_mut_ptr() as usize,
+            size_of_val(buffer),
         )
-    })
+    });
+    let count = decode_result(returned as usize)? / size_of::<DirEntry>();
+    // SAFETY: the kernel filled in the first `count` entries.
+    Ok(unsafe { buffer[..count].assume_init_ref() })
 }
 
 /// Terminate the current process with the given exit code.
 pub fn sys_exit(code: usize) -> ! {
     unsafe {
-        let _ = syscall1(SYS_EXIT, code);
+        let _ = syscall1(Syscall::Exit, code);
     }
     #[allow(clippy::empty_loop)]
     loop {}
@@ -181,7 +172,7 @@ pub fn sys_exit(code: usize) -> ! {
 /// Fork the current process. Returns 0 in child, child PID in parent, or negative errno.
 #[must_use]
 pub fn sys_fork() -> isize {
-    unsafe { syscall0(SYS_FORK) }
+    unsafe { syscall0(Syscall::Fork) }
 }
 
 /// Execute a program, replacing the current process image.
@@ -191,7 +182,7 @@ pub fn sys_fork() -> isize {
 #[must_use]
 pub fn sys_exec(path: &str, argv: *const *const u8) -> isize {
     with_cstr(path, |ptr| unsafe {
-        syscall2(SYS_EXECVE, ptr as usize, argv as usize)
+        syscall2(Syscall::Execve, ptr as usize, argv as usize)
     })
 }
 
@@ -199,36 +190,38 @@ pub fn sys_exec(path: &str, argv: *const *const u8) -> isize {
 ///
 /// `pid == usize::MAX` (i.e. -1 as unsigned) means wait for any child.
 pub fn sys_waitpid(pid: usize, status: &mut i32) -> isize {
-    unsafe { syscall2(SYS_WAIT4, pid, status as *mut i32 as usize) }
+    unsafe { syscall2(Syscall::Wait4, pid, status as *mut i32 as usize) }
 }
 
 /// Create a pipe. Writes `[read_fd, write_fd]` into `fds`.
 pub fn sys_pipe(fds: &mut [i32; 2]) -> isize {
-    unsafe { syscall1(SYS_PIPE, fds.as_mut_ptr() as usize) }
+    unsafe { syscall1(Syscall::Pipe, fds.as_mut_ptr() as usize) }
 }
 
 /// Duplicate `old_fd` to `new_fd`, closing `new_fd` first if open.
 #[must_use]
 pub fn sys_dup2(old_fd: usize, new_fd: usize) -> isize {
-    unsafe { syscall2(SYS_DUP2, old_fd, new_fd) }
+    unsafe { syscall2(Syscall::Dup2, old_fd, new_fd) }
 }
 
 /// Send a signal to a process.
 #[must_use]
 pub fn sys_kill(pid: usize, sig: usize) -> isize {
-    unsafe { syscall2(SYS_KILL, pid, sig) }
+    unsafe { syscall2(Syscall::Kill, pid, sig) }
 }
 
 /// Register a signal handler.
 #[must_use]
 pub fn sys_sigaction(sig: usize, new_act: usize, old_act: usize) -> isize {
-    unsafe { syscall3(SYS_SIGACTION, sig, new_act, old_act) }
+    unsafe { syscall3(Syscall::SigAction, sig, new_act, old_act) }
 }
 
 /// Change the current working directory.
 #[must_use]
 pub fn sys_chdir(path: &str) -> isize {
-    with_cstr(path, |ptr| unsafe { syscall1(SYS_CHDIR, ptr as usize) })
+    with_cstr(path, |ptr| unsafe {
+        syscall1(Syscall::ChDir, ptr as usize)
+    })
 }
 
 /// Adjust the program break by `increment` bytes.
@@ -238,7 +231,7 @@ pub fn sys_chdir(path: &str) -> isize {
 /// break without changing it.
 #[must_use]
 pub fn sys_sbrk(increment: isize) -> *mut u8 {
-    let current = unsafe { syscall1(SYS_BRK, 0) };
+    let current = unsafe { syscall1(Syscall::Brk, 0) };
     if current < 0 {
         return core::ptr::null_mut();
     }
@@ -251,7 +244,7 @@ pub fn sys_sbrk(increment: isize) -> *mut u8 {
     } else {
         current.wrapping_sub((-increment) as usize)
     };
-    let result = unsafe { syscall1(SYS_BRK, new_brk) };
+    let result = unsafe { syscall1(Syscall::Brk, new_brk) };
     if result < 0 {
         core::ptr::null_mut()
     } else {
@@ -284,123 +277,6 @@ pub struct SigActionUser {
 pub const SIG_DFL: u64 = 0;
 /// Ignore signal sentinel.
 pub const SIG_IGN: u64 = 1;
-
-/// File type mask.
-pub const S_IFMT: u32 = 0o170000;
-/// FIFO (named pipe).
-pub const S_IFIFO: u32 = 0o010000;
-/// Character device.
-pub const S_IFCHR: u32 = 0o020000;
-/// Directory.
-pub const S_IFDIR: u32 = 0o040000;
-/// Block device.
-pub const S_IFBLK: u32 = 0o060000;
-/// Regular file.
-pub const S_IFREG: u32 = 0o100000;
-/// Symbolic link.
-pub const S_IFLNK: u32 = 0o120000;
-/// Socket.
-pub const S_IFSOCK: u32 = 0o140000;
-
-/// File status buffer (matches the kernel's `UserStat` layout).
-#[repr(C)]
-#[derive(Debug)]
-pub struct StatBuf {
-    /// Inode number.
-    pub st_ino: u64,
-    /// File mode (type + permissions).
-    pub st_mode: u32,
-    pad0: u32,
-    /// File size in bytes.
-    pub st_size: u64,
-    pad1: [u8; 128],
-}
-
-#[allow(dead_code)]
-impl StatBuf {
-    /// Create a zeroed `StatBuf`.
-    #[must_use]
-    pub const fn zeroed() -> Self {
-        Self {
-            st_ino: 0,
-            st_mode: 0,
-            pad0: 0,
-            st_size: 0,
-            pad1: [0u8; 128],
-        }
-    }
-
-    /// Returns true if this is a directory.
-    #[must_use]
-    pub const fn is_dir(&self) -> bool {
-        (self.st_mode & S_IFMT) == S_IFDIR
-    }
-
-    /// Returns true if this is a regular file.
-    #[must_use]
-    pub const fn is_file(&self) -> bool {
-        (self.st_mode & S_IFMT) == S_IFREG
-    }
-
-    /// Returns a human-readable file type string.
-    #[must_use]
-    pub const fn type_str(&self) -> &'static str {
-        let fmt = self.st_mode & S_IFMT;
-        match fmt {
-            S_IFREG => "file",
-            S_IFDIR => "dir",
-            S_IFLNK => "link",
-            S_IFCHR => "cdev",
-            S_IFBLK => "bdev",
-            S_IFIFO => "fifo",
-            S_IFSOCK => "sock",
-            _ => "???",
-        }
-    }
-}
-
-/// Directory entry (matches the kernel's `UserDirEntry` layout).
-#[repr(C)]
-pub struct DirEntry {
-    /// Inode number.
-    pub d_ino: u64,
-    /// Entry type (e.g. `DT_DIR`).
-    pub d_type: u8,
-    /// Length of the name in bytes.
-    pub d_name_len: u8,
-    pad: [u8; 6],
-    /// File name bytes (not NUL-terminated).
-    pub d_name: [u8; 256],
-}
-
-// Manual Debug impl because [u8; 256] doesn't implement Debug.
-impl core::fmt::Debug for DirEntry {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("DirEntry")
-            .field("d_ino", &self.d_ino)
-            .field("d_type", &self.d_type)
-            .field("d_name", &&self.d_name[..self.d_name_len as usize])
-            .finish_non_exhaustive()
-    }
-}
-
-#[allow(dead_code)]
-impl DirEntry {
-    /// Returns the entry name as a byte slice.
-    #[must_use]
-    pub fn name(&self) -> &[u8] {
-        &self.d_name[..self.d_name_len as usize]
-    }
-
-    /// Returns "/" for directories, "" for other types.
-    #[must_use]
-    pub const fn type_indicator(&self) -> &'static str {
-        match self.d_type {
-            DT_DIR => "/",
-            _ => "",
-        }
-    }
-}
 
 /// Negative `EINTR` — syscall interrupted by signal.
 pub const NEG_EINTR: isize = -4;

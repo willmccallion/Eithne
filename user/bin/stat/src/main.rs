@@ -3,9 +3,10 @@
 #![no_std]
 #![no_main]
 
+use libsys::FileType;
 use libsys::io::{print, print_bytes, print_error, print_num, println};
 use libsys::path::bytes_to_str;
-use libsys::syscall::{StatBuf, sys_exit, sys_stat};
+use libsys::syscall::{sys_exit, sys_stat};
 
 /// Extract the argument at `index` from the argv array.
 const unsafe fn get_arg(argv: *const *const u8, index: usize) -> Option<&'static [u8]> {
@@ -24,26 +25,35 @@ const unsafe fn get_arg(argv: *const *const u8, index: usize) -> Option<&'static
 
 /// Print stat information for a single path.
 fn stat_path(path: &[u8]) {
-    let path_str = bytes_to_str(path);
-
-    let mut st = StatBuf::zeroed();
-    let ret = sys_stat(path_str, &mut st);
-    if ret < 0 {
-        print("stat: ");
-        print_bytes(path);
-        print(": ");
-        print_error("failed", ret);
-        return;
-    }
+    let stat = match sys_stat(bytes_to_str(path)) {
+        Ok(stat) => stat,
+        Err(errno) => {
+            print("stat: ");
+            print_bytes(path);
+            print(": ");
+            print_error("failed", -(errno.number() as isize));
+            return;
+        }
+    };
 
     print("  type:  ");
-    println(st.type_str());
+    println(type_name(stat.file_type));
     print("  size:  ");
-    print_num(st.st_size);
+    print_num(stat.size);
     print("\n");
     print("  inode: ");
-    print_num(st.st_ino);
+    print_num(stat.inode);
     print("\n");
+}
+
+const fn type_name(file_type: FileType) -> &'static str {
+    match file_type {
+        FileType::Regular => "file",
+        FileType::Directory => "dir",
+        FileType::CharDevice => "cdev",
+        FileType::BlockDevice => "bdev",
+        FileType::Pipe => "fifo",
+    }
 }
 
 /// Entry point.

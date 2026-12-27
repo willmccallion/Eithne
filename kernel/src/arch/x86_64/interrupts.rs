@@ -4,7 +4,7 @@
 
 use super::io::{inb, io_wait, outb};
 use super::serial::read_byte;
-use crate::drivers::{kbd, serial};
+use crate::drivers::input;
 use crate::{println, sched};
 
 const PIC1_CMD: u16 = 0x20;
@@ -96,12 +96,13 @@ pub fn irq_handler(irq: u8) {
             sched::timer_tick();
         }
         IRQ_KEYBOARD => {
+            // SAFETY: the keyboard has a scan code for whoever reads the port.
             let scancode = unsafe { inb(PS2_DATA_PORT) };
-            kbd::handle_scancode(scancode);
+            input::push_scancode(scancode);
         }
         IRQ_COM1 => {
             while let Some(byte) = read_byte() {
-                serial::push_byte(byte);
+                input::push_byte(byte);
             }
         }
         _ => {

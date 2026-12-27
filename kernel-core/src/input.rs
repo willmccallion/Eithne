@@ -4,6 +4,9 @@ use crate::ring_buffer::RingBuffer;
 
 const CAPACITY: usize = 256;
 
+/// The control character that keyboards and terminals send for Ctrl+C.
+const CTRL_C: u8 = 0x03;
+
 /// Holds typed bytes until a program reads them.
 #[derive(Debug, Default)]
 pub struct InputBuffer {
@@ -31,14 +34,16 @@ impl InputBuffer {
     }
 
     /// Adds a byte, or drops it if the buffer is full.
+    ///
+    /// Ctrl+C replaces everything before it by a request to interrupt the
+    /// reader.
     pub fn push(&mut self, byte: u8) {
-        let _ = self.typed.write(&[byte]);
-    }
-
-    /// Replaces what was typed so far by a request to interrupt the reader.
-    pub const fn interrupt(&mut self) {
-        self.typed.clear();
-        self.is_interrupted = true;
+        if byte == CTRL_C {
+            self.typed.clear();
+            self.is_interrupted = true;
+        } else {
+            let _ = self.typed.write(&[byte]);
+        }
     }
 
     /// Moves as much to `out` as there is and fits. `None` if that is nothing.
@@ -89,7 +94,7 @@ mod tests {
     #[test]
     fn an_interrupt_waits_for_a_reader() {
         let mut input = InputBuffer::new();
-        input.interrupt();
+        input.push(CTRL_C);
         assert_eq!(input.read(&mut [0; 4]), Some(Input::Interrupt));
         assert_eq!(input.read(&mut [0; 4]), None);
     }
@@ -98,8 +103,7 @@ mod tests {
     fn an_interrupt_drops_only_what_was_typed_before_it() {
         let mut input = InputBuffer::new();
         type_text(&mut input, &[b'x'; CAPACITY]);
-        input.interrupt();
-        input.push(b'a');
+        type_text(&mut input, &[CTRL_C, b'a']);
         let mut out = [0; 4];
         assert_eq!(input.read(&mut out), Some(Input::Interrupt));
         assert_eq!(input.read(&mut out), Some(Input::Typed(1)));

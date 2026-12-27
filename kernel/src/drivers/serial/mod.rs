@@ -3,7 +3,6 @@
 //! Provides a kernel-global ring buffer that the COM1 RX interrupt handler
 //! fills and `sys_read` drains.
 
-use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ipc::signal::SIGINT;
@@ -84,23 +83,17 @@ pub fn push_byte(byte: u8) {
     }
 }
 
-/// Read up to `max` bytes from the input buffer into `out`.
-/// Returns the number of bytes read (0 if empty).
-pub fn read(out: &mut [u8], max: usize) -> usize {
+/// Move input from the buffer to `out`, as much as there is and fits.
+/// Returns the number of bytes.
+pub fn read(out: &mut [u8]) -> usize {
     let Some(buf) = SERIAL_INPUT.get() else {
         return 0;
     };
     let mut guard = buf.lock();
     let mut count = 0;
-    let limit = max.min(out.len());
-    while count < limit {
+    while count < out.len() {
         let Some(byte) = guard.pop() else { break };
-        // Use write_volatile to ensure the store reaches memory and isn't
-        // elided by the optimiser.  The destination may be a user-space
-        // buffer whose physical page is only reachable through the current
-        // page table; a plain store could theoretically be reordered or
-        // eliminated.
-        unsafe { ptr::write_volatile(&mut out[count], byte) };
+        out[count] = byte;
         count += 1;
     }
     count

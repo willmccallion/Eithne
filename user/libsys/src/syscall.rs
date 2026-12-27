@@ -62,9 +62,15 @@ unsafe fn syscall2(call: Syscall, a1: usize, a2: usize) -> isize {
     ret
 }
 
+/// Makes a system call with up to three arguments, which nothing checks here.
+///
+/// # Safety
+///
+/// Memory that the call writes to must not be in use for anything else.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-unsafe fn syscall3(call: Syscall, a1: usize, a2: usize, a3: usize) -> isize {
+#[must_use]
+pub unsafe fn syscall3(call: Syscall, a1: usize, a2: usize, a3: usize) -> isize {
     let ret: isize;
     unsafe {
         asm!(

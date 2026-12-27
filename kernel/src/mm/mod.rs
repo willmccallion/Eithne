@@ -6,7 +6,7 @@ pub mod heap_range;
 pub mod layout;
 pub mod user_memory;
 
-pub use addr::{PhysAddr, set_higher_half_offset};
+pub use addr::set_higher_half_offset;
 
 use alloc::vec;
 

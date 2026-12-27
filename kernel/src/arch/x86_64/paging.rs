@@ -74,8 +74,8 @@ pub fn save_boot_mappings() {
     let _ = KERNEL_CR3.call_once(current_cr3);
 }
 
-/// The top-level page table with only the kernel's mappings, which kernel
-/// threads run on.
+/// The top-level page table with only the kernel's mappings, which the idle
+/// loop runs on.
 #[allow(clippy::expect_used)] // Boot-time invariant: save_boot_mappings() comes before any task.
 pub fn kernel_cr3() -> PhysAddr {
     *KERNEL_CR3.get().expect("save_boot_mappings() not called")

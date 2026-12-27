@@ -1,6 +1,6 @@
 //! The registers of code that stopped, on the kernel stack of its task.
 
-use super::gdt::{KERNEL_CS, USER_CS, USER_DS};
+use super::gdt::{USER_CS, USER_DS};
 use crate::mm::addr::VirtAddr;
 use crate::mm::layout::USER_SPACE_END;
 
@@ -8,10 +8,6 @@ use crate::mm::layout::USER_SPACE_END;
 const RFLAGS_START: u64 = 0x202;
 /// The RFLAGS bits that hold results of arithmetic, and the direction flag.
 const RFLAGS_ARITHMETIC: u64 = 0xCD5;
-
-/// What a function finds above its return address, and may overwrite.
-const SHADOW_SPACE: u64 = 32;
-const RETURN_ADDRESS_SIZE: u64 = 8;
 
 /// All registers of the code that an interrupt, an exception or a system call
 /// stopped. A task that is to run starts or goes on from one of these.
@@ -89,17 +85,6 @@ macro_rules! pop_registers {
 pub(super) use {pop_registers, push_registers};
 
 impl TrapFrame {
-    /// The start of a kernel thread.
-    pub fn kernel(entry_point: fn() -> !, stack_top: VirtAddr) -> Self {
-        Self {
-            rip: entry_point as usize as u64,
-            rsp: stack_top.as_u64() - SHADOW_SPACE - RETURN_ADDRESS_SIZE,
-            cs: KERNEL_CS.into(),
-            rflags: RFLAGS_START,
-            ..Self::default()
-        }
-    }
-
     /// The start of a program, or of a function that the kernel calls in it.
     pub fn user(entry_point: VirtAddr, stack_pointer: VirtAddr) -> Self {
         Self {

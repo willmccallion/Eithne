@@ -12,16 +12,14 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use abi::{Errno, Signal};
 
 use crate::arch::context::switch_stacks;
-use crate::arch::cpu::{InterruptGuard, halt};
-use crate::arch::paging::load_page_tables;
-use crate::arch::syscall::set_syscall_stack;
+use crate::arch::cpu::{InterruptGuard, halt, wait_for_interrupt};
 use crate::fs::vfs;
 use crate::ipc::pipe::pipe_close;
 use crate::println;
 use crate::sync::{IrqSpinlock, Once};
 use fd::FdKind;
 use process::Task;
-use round_robin::{PendingSwitch, RoundRobinScheduler};
+use round_robin::RoundRobinScheduler;
 
 static SCHEDULER: Once<IrqSpinlock<RoundRobinScheduler>> = Once::new();
 
@@ -44,14 +42,13 @@ pub fn init() {
     println!("[sched] round-robin scheduler initialized");
 }
 
-pub fn spawn(name: &'static str, entry_fn: fn() -> !) -> Option<TaskId> {
-    let sched = SCHEDULER.get()?;
-    let mut guard = sched.lock();
-    let id = guard.alloc_id();
-    let task = Task::new(id, name, entry_fn)?;
-    println!("[sched] spawned task {:?} '{}'", id, name);
-    guard.add_task(task);
-    Some(id)
+/// Let the tasks run. The boot code ends here and becomes the idle loop, which
+/// pauses the CPU whenever no task can run.
+pub fn run_tasks() -> ! {
+    switch_task(|_| true);
+    loop {
+        wait_for_interrupt();
+    }
 }
 
 /// Spawn a user-mode process from an ELF binary.
@@ -106,7 +103,6 @@ pub extern "C" fn check_resched(interrupted_rsp: u64) -> u64 {
     };
     // SAFETY: interrupts are off, so the task has not moved since it was queued.
     unsafe { switch.old_rsp_ptr.write(interrupted_rsp) };
-    activate_task(&switch);
     switch.new_rsp
 }
 
@@ -127,7 +123,6 @@ fn switch_task(prepare: impl FnOnce(&mut RoundRobinScheduler) -> bool) {
     drop(guard);
 
     if let Some(switch) = switch {
-        activate_task(&switch);
         // SAFETY: interrupts are off, so the task has not moved since it was
         // queued, and `new_rsp` is the frame that the next task stopped at.
         unsafe { switch_stacks(switch.old_rsp_ptr, switch.new_rsp) };
@@ -175,7 +170,7 @@ pub fn exit_current(wait_status: i32) -> ! {
         sched.end_current(wait_status);
         true
     });
-    // The idle task is always ready to take over, so this is never reached.
+    // An ended task is never resumed, so this is never reached.
     halt()
 }
 
@@ -291,19 +286,4 @@ pub fn wake_pipe_task(tid: u64) {
     if sched.lock().wake_task(TaskId(tid)) {
         NEED_RESCHED.store(true, Ordering::Release);
     }
-}
-
-/// Cooperatively yield the CPU.
-pub fn yield_cpu() {
-    switch_task(|_| true);
-}
-
-/// Point the CPU at the incoming task's kernel stack and address space.
-///
-/// Must be called with interrupts off, right before resuming the task.
-fn activate_task(switch: &PendingSwitch) {
-    set_syscall_stack(switch.new_kstack_top);
-    // SAFETY: the tables belong to the incoming task, which is alive, or are
-    // the kernel's own. Both map the kernel.
-    unsafe { load_page_tables(switch.new_cr3) };
 }

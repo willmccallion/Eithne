@@ -17,7 +17,9 @@ mod heap;
 use core::arch::naked_asm;
 use core::panic::PanicInfo;
 
-pub use abi::{DirEntry, Errno, FileType, OpenFlags, Signal, Stat, WaitStatus, decode_result};
+pub use abi::{
+    DirEntry, Errno, FileType, OpenFlags, Signal, Stat, Syscall, WaitStatus, decode_result,
+};
 
 // Provide _start entry point and panic handler for all user binaries.
 // Each binary must define:

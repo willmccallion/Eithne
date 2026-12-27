@@ -17,6 +17,8 @@ numbered_enum! {
         NoChildren = 10,
         /// Out of memory or table space.
         NoMemory = 12,
+        /// A pointer leads to memory the program cannot use that way.
+        BadAddress = 14,
         /// The path already exists.
         AlreadyExists = 17,
         /// A path component is not a directory.

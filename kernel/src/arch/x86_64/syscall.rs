@@ -8,7 +8,6 @@
 //!   RDI, RSI, RDX, R10, R8, R9 = arguments 1-6
 //!   RAX = return value (negative errno on error)
 
-use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
@@ -23,6 +22,7 @@ use crate::elf::parser::Elf64Info;
 use crate::fs::vfs;
 use crate::ipc::pipe::pipe_close;
 use crate::ipc::signal::{SigAction, deliver_pending_signal, do_sigreturn};
+use crate::mm::user_memory::{UserPtr, read_c_string};
 use crate::sched::context::{InterruptFrame, TaskStack};
 use crate::sched::fd::{FdKind, FdTable};
 use crate::sched::process::{Task, TaskState};
@@ -387,48 +387,23 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
 
 /// Maximum number of arguments passed to exec.
 const ARGV_MAX: usize = 64;
-/// Maximum length of a single argument string.
-const ARG_LEN_MAX: usize = 4096;
 
 /// Copy a NULL-terminated argv array from user space.
 ///
 /// Each entry is a pointer to a NUL-terminated C string. The array itself
-/// is terminated by a NULL pointer. Returns an empty Vec if `argv_ptr` is 0.
-fn copy_argv_from_user(argv_ptr: usize) -> Result<Vec<String>, Errno> {
-    /// Kernel virtual address boundary.
-    const KERNEL_SPACE: usize = 0xFFFF_8000_0000_0000;
-
-    if argv_ptr == 0 {
+/// is terminated by a NULL pointer. Returns an empty Vec if `argv` is 0.
+fn copy_argv_from_user(argv: usize) -> Result<Vec<Vec<u8>>, Errno> {
+    let Some(entries) = UserPtr::<usize>::optional(argv) else {
         return Ok(Vec::new());
-    }
-
-    if argv_ptr >= KERNEL_SPACE {
-        return Err(Errno::InvalidArgument);
-    }
-
+    };
     let mut args = Vec::new();
-    let array = argv_ptr as *const usize;
-
-    for i in 0..ARGV_MAX {
-        let entry_addr = argv_ptr + i * size_of::<usize>();
-        if entry_addr >= KERNEL_SPACE {
-            return Err(Errno::InvalidArgument);
-        }
-        let str_ptr = unsafe { *((array as usize + i * 8) as *const usize) };
-        if str_ptr == 0 {
+    for index in 0..ARGV_MAX {
+        let text = entries.nth(index).read()?;
+        if text == 0 {
             break;
         }
-        match copy_path_from_user(str_ptr) {
-            Ok(s) => {
-                if s.len() > ARG_LEN_MAX {
-                    return Err(Errno::InvalidArgument);
-                }
-                args.push(s);
-            }
-            Err(_) => return Err(Errno::InvalidArgument),
-        }
+        args.push(read_c_string(text)?);
     }
-
     Ok(args)
 }
 
@@ -439,7 +414,7 @@ fn copy_argv_from_user(argv_ptr: usize) -> Result<Vec<String>, Errno> {
 ///   [padding to 8-byte alignment]
 ///   [argv[0] ptr] [argv[1] ptr] ... [NULL ptr]
 ///   [16-byte alignment padding]  <-- new RSP
-fn marshal_argv_on_stack(stack_top: u64, args: &[String]) -> (u64, usize, u64) {
+fn marshal_argv_on_stack(stack_top: u64, args: &[Vec<u8>]) -> (u64, usize, u64) {
     if args.is_empty() {
         return (stack_top, 0, 0);
     }
@@ -448,8 +423,7 @@ fn marshal_argv_on_stack(stack_top: u64, args: &[String]) -> (u64, usize, u64) {
     let mut sp = stack_top;
 
     let mut string_addrs = [0u64; ARGV_MAX];
-    for (i, arg) in args.iter().enumerate() {
-        let bytes = arg.as_bytes();
+    for (i, bytes) in args.iter().enumerate() {
         let len = bytes.len() + 1; // +1 for NUL
         sp -= len as u64;
         let dst = sp as *mut u8;
@@ -486,7 +460,6 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
     let path_ptr = frame.rdi as usize;
     let argv_ptr = frame.rsi as usize;
 
-    // The old address space is still active, so its strings are readable.
     let path = copy_path_from_user(path_ptr)?;
     let argv = copy_argv_from_user(argv_ptr)?;
 

@@ -138,6 +138,7 @@ impl SignalState {
 }
 
 /// Layout passed between user space and kernel for sigaction.
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct SigActionUser {
     /// 0 = SIG_DFL, 1 = SIG_IGN, else handler function pointer.

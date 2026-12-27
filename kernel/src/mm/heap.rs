@@ -11,7 +11,7 @@ use kernel_core::buddy::Order;
 
 use super::addr::{PAGE_SIZE, PhysAddr};
 use super::frame;
-use crate::sync::Spinlock;
+use crate::sync::IrqSpinlock;
 
 /// Size classes: power-of-two from 8 to 2048.
 const NUM_SIZE_CLASSES: usize = 9;
@@ -59,7 +59,7 @@ struct SlabCache {
     object_size: usize,
 }
 
-// SAFETY: Only accessed under per-size-class Spinlock.
+// SAFETY: Only accessed under per-size-class IrqSpinlock.
 unsafe impl Send for SlabCache {}
 
 impl SlabCache {
@@ -117,25 +117,25 @@ impl SlabCache {
 
 /// Kernel heap allocator with per-size-class slab caches.
 ///
-/// Each size class has its own `Spinlock`, so allocations of different
+/// Each size class has its own `IrqSpinlock`, so allocations of different
 /// sizes never contend with each other.
 pub struct KernelHeapAllocator {
-    caches: [Spinlock<SlabCache>; NUM_SIZE_CLASSES],
+    caches: [IrqSpinlock<SlabCache>; NUM_SIZE_CLASSES],
 }
 
 impl KernelHeapAllocator {
     pub const fn new() -> Self {
         Self {
             caches: [
-                Spinlock::new(SlabCache::new(8)),
-                Spinlock::new(SlabCache::new(16)),
-                Spinlock::new(SlabCache::new(32)),
-                Spinlock::new(SlabCache::new(64)),
-                Spinlock::new(SlabCache::new(128)),
-                Spinlock::new(SlabCache::new(256)),
-                Spinlock::new(SlabCache::new(512)),
-                Spinlock::new(SlabCache::new(1024)),
-                Spinlock::new(SlabCache::new(2048)),
+                IrqSpinlock::new(SlabCache::new(8)),
+                IrqSpinlock::new(SlabCache::new(16)),
+                IrqSpinlock::new(SlabCache::new(32)),
+                IrqSpinlock::new(SlabCache::new(64)),
+                IrqSpinlock::new(SlabCache::new(128)),
+                IrqSpinlock::new(SlabCache::new(256)),
+                IrqSpinlock::new(SlabCache::new(512)),
+                IrqSpinlock::new(SlabCache::new(1024)),
+                IrqSpinlock::new(SlabCache::new(2048)),
             ],
         }
     }

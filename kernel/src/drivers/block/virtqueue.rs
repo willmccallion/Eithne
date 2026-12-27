@@ -62,7 +62,7 @@ struct VirtqUsed {
 /// # Safety
 ///
 /// The raw pointers inside are kernel-allocated DMA pages. Access is
-/// serialized by the caller (wrapped in a `Spinlock`).
+/// serialized by the caller (wrapped in an `IrqSpinlock`).
 pub struct SplitVirtqueue {
     /// Number of descriptors in the queue.
     size: u16,
@@ -87,7 +87,7 @@ pub struct SplitVirtqueue {
 }
 
 // SAFETY: All internal pointers are kernel-allocated DMA pages. Access is
-// serialized by the caller (wrapped in a Spinlock).
+// serialized by the caller (wrapped in an IrqSpinlock).
 unsafe impl Send for SplitVirtqueue {}
 
 /// A buffer segment for a descriptor chain.

@@ -1,36 +1,38 @@
-//! IRQ-safe spinlock.
+//! Interrupt masking, and a spinlock that masks interrupts while it is held.
 //!
-//! Identical to `Spinlock` except that it disables hardware interrupts while
-//! the lock is held and restores the previous interrupt state on drop.
-//! Use this for any data that is accessed from both thread and interrupt context.
+//! On one CPU, a lock whose holder can be interrupted deadlocks as soon as the
+//! interrupt, or a task it switches to, wants the same lock.
 
+use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// Read RFLAGS and clear the interrupt-enable bit (CLI), returning the old value.
-#[inline]
-fn irq_save() -> u64 {
-    let rflags: u64;
-    unsafe {
-        core::arch::asm!(
-            "pushfq",
-            "pop {rflags}",
-            "cli",
-            rflags = out(reg) rflags,
-            options(nomem),
-        );
-    }
-    rflags
+const RFLAGS_INTERRUPTS_ON: u64 = 1 << 9;
+
+/// Keeps interrupts off until it is dropped, then restores the earlier state.
+#[must_use]
+pub struct InterruptGuard {
+    were_enabled: bool,
 }
 
-/// Restore the interrupt-enable bit from a previously saved RFLAGS value.
-#[inline]
-fn irq_restore(rflags: u64) {
-    // Only re-enable interrupts if they were enabled before we disabled them.
-    if rflags & (1 << 9) != 0 {
-        unsafe {
-            core::arch::asm!("sti", options(nomem, nostack));
+impl InterruptGuard {
+    pub fn new() -> Self {
+        let rflags: u64;
+        // SAFETY: masking interrupts is always allowed in ring 0. Without
+        // `nomem`, the compiler keeps memory accesses on their side of it.
+        unsafe { asm!("pushfq", "pop {}", "cli", out(reg) rflags) };
+        Self {
+            were_enabled: rflags & RFLAGS_INTERRUPTS_ON != 0,
+        }
+    }
+}
+
+impl Drop for InterruptGuard {
+    fn drop(&mut self) {
+        if self.were_enabled {
+            // SAFETY: interrupts were on when the guard was made.
+            unsafe { asm!("sti", options(nostack)) };
         }
     }
 }
@@ -52,7 +54,7 @@ impl<T> IrqSpinlock<T> {
     }
 
     pub fn lock(&self) -> IrqSpinlockGuard<'_, T> {
-        let saved = irq_save();
+        let interrupts_off = InterruptGuard::new();
         while self
             .locked
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -64,14 +66,15 @@ impl<T> IrqSpinlock<T> {
         }
         IrqSpinlockGuard {
             lock: self,
-            saved_rflags: saved,
+            _interrupts_off: interrupts_off,
         }
     }
 }
 
 pub struct IrqSpinlockGuard<'a, T: ?Sized> {
     lock: &'a IrqSpinlock<T>,
-    saved_rflags: u64,
+    /// Dropped after the lock is released.
+    _interrupts_off: InterruptGuard,
 }
 
 impl<T: ?Sized> Deref for IrqSpinlockGuard<'_, T> {
@@ -90,6 +93,5 @@ impl<T: ?Sized> DerefMut for IrqSpinlockGuard<'_, T> {
 impl<T: ?Sized> Drop for IrqSpinlockGuard<'_, T> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
-        irq_restore(self.saved_rflags);
     }
 }

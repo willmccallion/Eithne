@@ -4,9 +4,9 @@ use kernel_core::buddy::{BuddyAllocator, Order};
 
 use super::addr::PhysAddr;
 use super::boot_info::BootMemoryInfo;
-use crate::sync::{Once, Spinlock};
+use crate::sync::{IrqSpinlock, Once};
 
-static FRAME_ALLOCATOR: Once<Spinlock<BuddyAllocator>> = Once::new();
+static FRAME_ALLOCATOR: Once<IrqSpinlock<BuddyAllocator>> = Once::new();
 
 /// Hand the usable memory to the frame allocator. Must be called once during boot.
 #[allow(clippy::expect_used)] // Nothing can run without memory.
@@ -15,7 +15,7 @@ pub fn init(boot_info: &BootMemoryInfo) {
         // SAFETY: the firmware reports these regions as unused, they start at
         // 1 MiB or above, and the identity map stays in place for good.
         let allocator = unsafe { BuddyAllocator::new(boot_info.usable_regions()) };
-        Spinlock::new(allocator.expect("no memory region holds the frame bitmap"))
+        IrqSpinlock::new(allocator.expect("no memory region holds the frame bitmap"))
     });
 }
 

@@ -30,8 +30,8 @@ cargo run --release -- check      # check formatting, lints, host tests and the 
 cargo run --release -- boot-test  # boot, run the self-test and type into the shell
 ```
 
-To quit QEMU, press Ctrl-B, let go, then press X. In tmux with its default prefix, press
-Ctrl-B twice, then X.
+`poweroff` turns the machine off, which ends QEMU. To quit QEMU from the outside, press
+Ctrl-B, let go, then press X. In tmux with its default prefix, press Ctrl-B twice, then X.
 
 ## What it does
 
@@ -83,7 +83,8 @@ while the firmware is still there to do that. Then the kernel moves to page tabl
 and interrupt tables of its own, so that it can reuse the firmware's memory, and starts the
 devices and the first program. Each stage is a type
 (`Machine<Firmware>`, `Machine<OwnMemory>`, ...), so a step that comes too early does not
-compile.
+compile. A part of the firmware stays in memory, because it knows how to turn the machine
+off.
 
 **Memory.** A buddy allocator hands out blocks of 1 to 1024 pages. The kernel's heap takes
 pages from it and divides them into objects of 8 to 2048 bytes; larger allocations get

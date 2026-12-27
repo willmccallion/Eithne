@@ -47,6 +47,8 @@ numbered_enum! {
         Unlink = 87,
         /// `getppid()` returns 0 if the process has no parent.
         GetPpid = 110,
+        /// `poweroff()` turns the machine off and does not return.
+        PowerOff = 169,
         /// `readdir(path, entries, length)` fills in
         /// [`DirEntry`](crate::DirEntry) values and returns the bytes written.
         ReadDir = 217,

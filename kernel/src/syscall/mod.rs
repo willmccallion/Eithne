@@ -13,6 +13,7 @@ use kernel_core::path::AbsolutePath;
 
 use crate::arch::trap_frame::TrapFrame;
 use crate::mm::user_memory::read_c_string;
+use crate::power::turn_off;
 use crate::process::signal::{deliver_pending_signal, return_from_handler};
 use crate::process::with_current_process;
 
@@ -52,6 +53,7 @@ fn run(call: Syscall, frame: &mut TrapFrame) -> SyscallResult {
         Syscall::SigAction => signal::sys_sigaction(args),
         Syscall::SigProcMask => signal::sys_sigprocmask(args),
         Syscall::SigReturn => return_from_handler(frame),
+        Syscall::PowerOff => turn_off(),
     }
 }
 

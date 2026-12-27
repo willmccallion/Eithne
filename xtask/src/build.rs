@@ -14,7 +14,7 @@ const KERNEL_TARGET: &str = "x86_64-unknown-uefi";
 const PROGRAM_TARGET: &str = "x86_64-unknown-none";
 
 /// The programs in `/bin`.
-const COMMANDS: [&str; 6] = ["cat", "ls", "mkdir", "rm", "stat", "write"];
+const COMMANDS: [&str; 7] = ["cat", "ls", "mkdir", "poweroff", "rm", "stat", "write"];
 
 const DATA_DISK_BYTES: u64 = 64 * 1024 * 1024;
 

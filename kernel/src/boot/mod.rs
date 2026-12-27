@@ -10,6 +10,7 @@ mod screen;
 
 use alloc::vec::Vec;
 use core::convert::Infallible;
+use core::iter::once;
 
 use abi::Errno;
 use kernel_core::fallible::try_collect;
@@ -25,7 +26,7 @@ use crate::drivers::pci::PciAddress;
 use crate::drivers::{fb, pci, virtio};
 use crate::mm::addr::{MemoryRegion, PhysAddr};
 use crate::mm::frame;
-use crate::mm::memory_map::firmware_regions;
+use crate::mm::memory_map::{firmware_regions, runtime_regions};
 use crate::sched::stack::TaskStack;
 use crate::{fs, println, process, sched};
 
@@ -52,6 +53,8 @@ struct Firmware {
 /// The firmware is gone, and the kernel has a heap.
 struct OwnMemory {
     image: MemoryRegion,
+    /// What the services of the firmware need that outlast booting.
+    services: Vec<MemoryRegion>,
     firmware_memory: Vec<MemoryRegion>,
 }
 
@@ -115,13 +118,21 @@ impl Machine<Firmware> {
         // SAFETY: the firmware is gone, and the direct map was just added.
         unsafe { frame::init(&map) }
             .map_err(|errno| BootError::Kernel("manage the memory", errno))?;
-        let firmware_memory = try_collect(firmware_regions(&map).map(Ok))
-            .map_err(|errno| BootError::Kernel("list the memory of the firmware", errno))?;
+        let firmware_memory = list_regions(firmware_regions(&map))?;
+        let services = list_regions(runtime_regions(&map))?;
         Ok(self.advance(|stage| OwnMemory {
             image: stage.image,
+            services,
             firmware_memory,
         }))
     }
+}
+
+fn list_regions(
+    regions: impl Iterator<Item = MemoryRegion>,
+) -> Result<Vec<MemoryRegion>, BootError> {
+    try_collect(regions.map(Ok))
+        .map_err(|errno| BootError::Kernel("list the memory of the firmware", errno))
 }
 
 impl Machine<OwnMemory> {
@@ -131,9 +142,10 @@ impl Machine<OwnMemory> {
 
     /// Must run on the kernel's own stack.
     fn replace_mappings(self) -> Result<Machine<DevicesMapped>, BootError> {
+        let in_place = once(&self.stage.image).chain(&self.stage.services);
         // SAFETY: the kernel's stack and heap are in the direct map, interrupts
         // are off, and there are no tasks at this stage.
-        unsafe { paging::keep_only_image(&self.stage.image) }
+        unsafe { paging::keep_only_in_place(in_place) }
             .map_err(|error| BootError::Kernel("map its own image", Errno::from(error)))?;
 
         // The firmware may have put the memory of devices behind all other.

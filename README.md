@@ -41,7 +41,8 @@ Ctrl-B twice, then X.
   keyboard, serial port and screen, and `disk` is a virtio disk. Pipes and open files are
   shared between processes the way Unix does it.
 - **Memory:** each process has its own page tables, a heap that grows with `brk`, and a
-  stack. A fault in a program ends that program, not the kernel.
+  stack that takes up memory as it is used. After a `fork`, both processes share their
+  memory until one writes to it. A fault in a program ends that program, not the kernel.
 - **Shell:** pipelines, `<`, `>` and `>>`, tab completion, and Ctrl+C.
 
 System calls have the numbers of their Linux equivalents, but not always the same
@@ -89,6 +90,13 @@ pages from it and divides them into objects of 8 to 2048 bytes; larger allocatio
 blocks of their own. All physical memory is also mapped at `0xFFFF_8000_0000_0000`. The
 kernel never follows a pointer from a program: it looks up each page and checks its
 permissions first.
+
+A program's stack and zeroed data start out as promises in its page tables. The first use
+of such a page is a page fault, or a lookup by the kernel for a system call, and only then
+does the page get memory. The same happens at the first write to a page that processes
+share after a `fork`: the writer gets a copy. A program can therefore run out of memory at
+any write, and the kernel then ends it. Heap pages get their memory at once, so that `brk`
+can report that there is none left.
 
 **Tasks.** Every task that does not have the CPU left all its registers on its own kernel
 stack, in the same layout whether the timer interrupted it, it made a system call, or it is

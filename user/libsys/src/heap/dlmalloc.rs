@@ -404,7 +404,6 @@ impl DlMallocState {
                 size = MIN_CHUNK_SIZE;
             }
 
-            // 1. Check small bins for exact fit.
             if size < SMALLBIN_MAX {
                 let idx = Self::small_index(size);
                 if self.smallmap & (1 << idx) != 0 {
@@ -423,7 +422,6 @@ impl DlMallocState {
                 }
             }
 
-            // 2. Check large bins for best fit.
             if self.largemap != 0 {
                 let start_idx = if size < SMALLBIN_MAX {
                     0
@@ -458,12 +456,10 @@ impl DlMallocState {
                 }
             }
 
-            // 3. Try the top chunk (wilderness).
             if !self.top.is_null() && self.top_size >= size + MIN_CHUNK_SIZE {
                 return self.alloc_from_top(size);
             }
 
-            // 4. Need more memory from the OS.
             if !self.grow_heap(size + MIN_CHUNK_SIZE) {
                 return ptr::null_mut();
             }

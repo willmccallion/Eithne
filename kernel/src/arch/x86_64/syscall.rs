@@ -451,7 +451,6 @@ fn marshal_argv_on_stack(stack_top: u64, args: &[String]) -> (u64, usize, u64) {
     let argc = args.len();
     let mut sp = stack_top;
 
-    // Phase 1: Write string bytes (including NUL terminators) below stack_top.
     let mut string_addrs = [0u64; ARGV_MAX];
     for (i, arg) in args.iter().enumerate() {
         let bytes = arg.as_bytes();
@@ -465,10 +464,9 @@ fn marshal_argv_on_stack(stack_top: u64, args: &[String]) -> (u64, usize, u64) {
         string_addrs[i] = sp;
     }
 
-    // Phase 2: Align to 8 bytes.
     sp &= !7;
 
-    // Phase 3: Write the argv pointer array (argc + 1 entries for NULL terminator).
+    // The pointer array ends with a null pointer.
     let ptrs_size = ((argc + 1) * 8) as u64;
     sp -= ptrs_size;
     // Align to 16 bytes (ABI requirement for RSP).

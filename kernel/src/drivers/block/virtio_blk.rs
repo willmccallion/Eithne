@@ -406,20 +406,15 @@ impl VirtioBlkDevice {
         let caps = discover_caps(addr)?;
         let cfg = caps.common_cfg;
 
-        // 1. Reset.
+        // The virtio specification fixes the order of the steps from here on.
         Self::write_status(cfg, 0);
         while Self::read_status(cfg) != 0 {
             spin_loop();
         }
 
-        // 2. Acknowledge.
         Self::write_status(cfg, VIRTIO_STATUS_ACKNOWLEDGE);
-
-        // 3. Driver.
         Self::write_status(cfg, VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER);
 
-        // 4. Feature negotiation.
-        // Read device features (select page 0 and 1).
         unsafe {
             ptr::write_volatile(&mut (*cfg).device_feature_select, 0);
         }
@@ -440,7 +435,6 @@ impl VirtioBlkDevice {
             ptr::write_volatile(&mut (*cfg).driver_feature, 1); // bit 0 of page 1 = bit 32
         }
 
-        // 5. Features OK.
         Self::write_status(
             cfg,
             VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER | VIRTIO_STATUS_FEATURES_OK,
@@ -452,7 +446,6 @@ impl VirtioBlkDevice {
             return None;
         }
 
-        // 6. Read device config.
         // SAFETY: device_cfg points to an MMIO region with natural alignment.
         #[allow(clippy::cast_ptr_alignment)]
         let dev_cfg = caps.device_cfg.cast_const().cast::<VirtioBlkConfig>();
@@ -463,7 +456,6 @@ impl VirtioBlkDevice {
             capacity * SECTOR_SIZE as u64 / (1024 * 1024),
         );
 
-        // 7. Set up virtqueue 0 (requestq).
         unsafe {
             ptr::write_volatile(&mut (*cfg).queue_select, 0);
         }
@@ -490,7 +482,6 @@ impl VirtioBlkDevice {
         let hdr_phys = frame::alloc_frame()?;
         let hdr_virt = phys_to_virt(hdr_phys);
 
-        // 8. Driver OK.
         Self::write_status(
             cfg,
             VIRTIO_STATUS_ACKNOWLEDGE

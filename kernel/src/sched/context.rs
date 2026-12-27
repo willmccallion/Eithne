@@ -17,6 +17,7 @@ use core::mem::offset_of;
 use kernel_core::buddy::Order;
 
 use crate::arch::x86_64::gdt::KERNEL_CS;
+use crate::arch::x86_64::syscall::SyscallFrame;
 use crate::ipc::signal::deliver_pending_signal;
 use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
 use crate::mm::frame;
@@ -154,6 +155,15 @@ global_asm!(
     deliver_pending_signal = sym deliver_pending_signal,
 );
 
+// resume_frame(frame: *const SyscallFrame), MS ABI: rcx.
+global_asm!(
+    ".globl resume_frame",
+    "resume_frame:",
+    "cli",
+    "mov rsp, rcx",
+    "jmp sched_iretq_exit",
+);
+
 // yield_now(old_rsp_ptr: *mut u64, new_rsp: u64), MS ABI: rcx, rdx.
 // Builds a synthetic InterruptFrame on the current kernel stack so this task
 // can be resumed via sched_iretq_exit.  The saved RIP points at .Lresume,
@@ -207,4 +217,12 @@ global_asm!(
 
 unsafe extern "C" {
     pub fn yield_now(old_rsp_ptr: *mut u64, new_rsp: u64);
+
+    /// Drop everything below `frame` on the current kernel stack and resume
+    /// the program whose registers it holds, all of them included.
+    ///
+    /// # Safety
+    /// The frame must lie on the current task's kernel stack and lead back to
+    /// user mode. The calling functions never get to clean up.
+    pub fn resume_frame(frame: *const SyscallFrame) -> !;
 }

@@ -12,21 +12,16 @@ mod redirect;
 
 use dispatch::{dispatch_command, print_prompt};
 use libsys::io::{CLR_CYAN, CLR_RESET, LINE_MAX, print};
-use libsys::syscall::{SIG_IGN, SIGINT, SIGPIPE, SigActionUser, sys_sigaction};
+use libsys::syscall::sys_sigaction;
+use libsys::{Signal, SignalAction};
 use line::read_line;
 
 #[unsafe(no_mangle)]
 extern "C" fn main(_argc: usize, _argv: *const *const u8) -> ! {
     // Ignore SIGINT so Ctrl+C kills foreground children but not the shell.
-    let ign_act = SigActionUser {
-        handler: SIG_IGN,
-        flags: 0,
-        mask: 0,
-        pad: 0,
-    };
-    let _ = sys_sigaction(SIGINT, &ign_act as *const SigActionUser as usize, 0);
+    let _ = sys_sigaction(Signal::Interrupt, &SignalAction::IGNORE);
     // Also ignore SIGPIPE for the shell itself.
-    let _ = sys_sigaction(SIGPIPE, &ign_act as *const SigActionUser as usize, 0);
+    let _ = sys_sigaction(Signal::BrokenPipe, &SignalAction::IGNORE);
 
     print(CLR_CYAN);
     print("eithne");

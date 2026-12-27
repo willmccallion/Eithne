@@ -11,12 +11,11 @@ pub use traits::{Scheduler, TaskId};
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use abi::Errno;
+use abi::{Errno, Signal};
 
 use crate::arch::x86_64::paging::load_page_tables;
 use crate::fs::vfs;
 use crate::ipc::pipe::pipe_close;
-use crate::ipc::signal::{has_pending_signal_locked, send_signal_locked};
 use crate::sync::{InterruptGuard, IrqSpinlock, Once};
 use crate::{arch, println};
 use context::yield_now;
@@ -221,7 +220,7 @@ pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), Errno> {
 
 /// Whether a signal is waiting to be delivered to the current task.
 fn has_pending_signal() -> bool {
-    with_scheduler(has_pending_signal_locked).unwrap_or(false)
+    with_scheduler(|sched| sched.current_has_signal()).unwrap_or(false)
 }
 
 /// Block the current task until it is woken, but only if `should_block`
@@ -258,16 +257,9 @@ pub fn wake_serial_reader(tid: u64) {
     }
 }
 
-/// Send a signal to a task by ID. Returns true if the signal was posted.
-///
-/// Acquires the scheduler lock internally. If the target task is blocked
-/// and the signal is not blocked, the task is woken.
-pub fn send_signal_to(tid: TaskId, sig: u8) -> bool {
-    let Some(sched) = SCHEDULER.get() else {
-        return false;
-    };
-    let mut guard = sched.lock();
-    let posted = send_signal_locked(&mut guard, tid, sig);
+/// Send a signal to a process. Returns false if there is no such process.
+pub fn send_signal_to(tid: TaskId, signal: Signal) -> bool {
+    let posted = with_scheduler(|sched| sched.send_signal(tid, signal)).unwrap_or(false);
     if posted {
         NEED_RESCHED.store(true, Ordering::Release);
     }

@@ -5,7 +5,8 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::ipc::signal::SIGINT;
+use abi::Signal;
+
 use crate::sched::{self, TaskId};
 use crate::sync::{IrqSpinlock, Once};
 
@@ -74,7 +75,7 @@ pub fn push_byte(byte: u8) {
     if byte == CTRL_C {
         let tid = SERIAL_READER_TID.load(Ordering::Acquire);
         if tid != 0 {
-            let _ = sched::send_signal_to(TaskId(tid), SIGINT);
+            let _ = sched::send_signal_to(TaskId(tid), Signal::Interrupt);
         }
         return;
     }

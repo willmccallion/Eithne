@@ -14,6 +14,7 @@ use core::arch::{asm, global_asm};
 use core::ptr;
 
 use abi::{Errno, OpenFlags, Syscall, SyscallResult, encode_result};
+use kernel_core::signal::SignalState;
 
 use super::gdt::{KERNEL_CS, SYSRET_SELECTOR_BASE, USER_CS, USER_DS, set_rsp0};
 use super::paging::load_page_tables;
@@ -21,7 +22,8 @@ use crate::elf::loader;
 use crate::elf::parser::Elf64Info;
 use crate::fs::vfs;
 use crate::ipc::pipe::pipe_close;
-use crate::ipc::signal::{SigAction, deliver_pending_signal, do_sigreturn};
+use crate::ipc::signal::{deliver_pending_signal, return_from_handler};
+use crate::mm::layout::USER_SPACE_END;
 use crate::mm::user_memory::{UserPtr, read_c_string};
 use crate::sched::context::{InterruptFrame, TaskStack};
 use crate::sched::fd::{FdKind, FdTable};
@@ -232,6 +234,7 @@ pub fn set_syscall_stack(rsp_top: u64) {
 
 /// Register state saved on the kernel stack by `syscall_entry`.
 /// Layout must match the push sequence above exactly.
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct SyscallFrame {
     pub r15: u64,
@@ -269,6 +272,20 @@ impl SyscallFrame {
             self.r9 as usize,
         ]
     }
+
+    /// These registers, but sure to resume a program in user mode. `None` if
+    /// it would resume at an address that programs cannot use.
+    pub const fn for_user_mode(self) -> Option<Self> {
+        if self.rip >= USER_SPACE_END.as_u64() {
+            return None;
+        }
+        Some(Self {
+            cs: USER_CS as u64,
+            ss: USER_DS as u64,
+            rflags: USER_RFLAGS | self.rflags & ARITHMETIC_RFLAGS,
+            ..self
+        })
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -277,11 +294,7 @@ extern "C" fn syscall_dispatch(frame: &mut SyscallFrame) {
         None => Err(Errno::InvalidSyscall),
         Some(Syscall::Fork) => fork(frame),
         Some(Syscall::Execve) => exec(frame),
-        Some(Syscall::SigReturn) => {
-            // This restores every register, so RAX must not be overwritten.
-            do_sigreturn(frame);
-            return;
-        }
+        Some(Syscall::SigReturn) => return_from_handler(frame),
         Some(call) => dispatch(call, &frame.arguments()),
     };
     frame.rax = encode_result(result) as u64;
@@ -289,7 +302,9 @@ extern "C" fn syscall_dispatch(frame: &mut SyscallFrame) {
 }
 
 /// RFLAGS with interrupts enabled + reserved bit 1.
-const USER_RFLAGS: u64 = 0x202;
+pub const USER_RFLAGS: u64 = 0x202;
+/// The RFLAGS bits that hold results of arithmetic, and the direction flag.
+const ARITHMETIC_RFLAGS: u64 = 0xCD5;
 /// Pseudo-vector number for user tasks created via fork (not a real IRQ).
 const USER_TASK_VECTOR: u64 = 0xFD;
 
@@ -318,11 +333,7 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
         };
 
         // Clone signal state (inherit dispositions and blocked mask, clear pending).
-        let sig_state = cur.signals.as_ref().map(|s| {
-            let mut cloned = s.clone();
-            cloned.pending = 0; // child starts with no pending signals
-            cloned
-        });
+        let sig_state = cur.signals.as_ref().map(SignalState::for_child);
 
         let child_cwd = cur.cwd.clone();
 
@@ -483,15 +494,8 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
 
         task.heap = Some(loaded.heap);
 
-        // POSIX exec: reset caught signals to SIG_DFL, clear pending.
-        // SIG_IGN dispositions are preserved across exec.
-        if let Some(ref mut sig) = task.signals {
-            for action in &mut sig.actions {
-                if let SigAction::Handler(_) = *action {
-                    *action = SigAction::Default;
-                }
-            }
-            sig.pending = 0;
+        if let Some(signals) = task.signals.as_mut() {
+            signals.forget_handlers();
         }
 
         Ok(fds)

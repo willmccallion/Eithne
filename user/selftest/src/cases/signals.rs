@@ -1,0 +1,173 @@
+//! Signals and their handlers.
+
+use core::arch::asm;
+use core::hint::black_box;
+use core::ptr;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use libsys::syscall::{
+    call_handler, sys_getpid, sys_kill, sys_pipe, sys_read, sys_sigaction, sys_write,
+};
+use libsys::{Errno, Signal, SignalAction, SignalSet, Syscall, WaitStatus};
+
+use super::{Case, cases};
+use crate::check::{Failure, expect, failed_with, succeeds};
+use crate::child::{run_in_child, spawn, wait_for};
+
+pub const CASES: &[Case] = cases![
+    signal_ends_a_process_by_default,
+    ignored_signal_has_no_effect,
+    handler_runs_and_returns,
+    interrupted_code_keeps_its_registers,
+    handler_can_hold_back_other_signals,
+    kill_cannot_be_caught,
+    handler_in_kernel_memory_is_refused,
+    signal_without_a_stack_ends_the_process,
+    made_up_signal_frame_ends_the_process,
+];
+
+/// Number of times a handler ran.
+static CALLS: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn count_call(_signal: i32) {
+    let _ = CALLS.fetch_add(1, Ordering::Relaxed);
+}
+
+fn respond(signal: Signal, action: &SignalAction) -> Result<(), Failure> {
+    succeeds("sigaction", sys_sigaction(signal, action)).map(|_| ())
+}
+
+fn signal_self(signal: Signal) -> Result<(), Failure> {
+    let pid = succeeds("getpid", sys_getpid())?;
+    succeeds("kill", sys_kill(pid, signal)).map(|_| ())
+}
+
+fn signal_ends_a_process_by_default() -> Result<(), Failure> {
+    let status = run_in_child(|| u8::from(signal_self(Signal::Terminate).is_ok()))?;
+    expect(
+        status == WaitStatus::Signaled(Signal::Terminate),
+        "wait reports the signal",
+    )
+}
+
+fn ignored_signal_has_no_effect() -> Result<(), Failure> {
+    respond(Signal::Terminate, &SignalAction::IGNORE)?;
+    signal_self(Signal::Terminate)
+}
+
+fn handler_runs_and_returns() -> Result<(), Failure> {
+    respond(Signal::Terminate, &call_handler(count_call))?;
+    signal_self(Signal::Terminate)?;
+    signal_self(Signal::Terminate)?;
+    expect(
+        CALLS.load(Ordering::Relaxed) == 2,
+        "the handler runs once for each signal",
+    )
+}
+
+/// Signals arrive while the child calculates, so at any instruction.
+fn interrupted_code_keeps_its_registers() -> Result<(), Failure> {
+    const STEPS: u64 = 100_000_000;
+    let mut fds = [0; 2];
+    let _ = succeeds("pipe", sys_pipe(&mut fds))?;
+    let [read_fd, write_fd] = fds.map(|fd| fd as usize);
+
+    let pid = spawn(|| {
+        let is_ready = respond(Signal::Interrupt, &call_handler(count_call)).is_ok()
+            && sys_write(write_fd, b"r") == 1;
+        let sum = (0..STEPS).fold(0, |sum, step| sum + black_box(step));
+        let is_right = sum == STEPS * (STEPS - 1) / 2;
+        u8::from(!(is_ready && is_right && CALLS.load(Ordering::Relaxed) > 0))
+    })?;
+    let _ = succeeds("read", sys_read(read_fd, &mut [0; 1]))?;
+    while sys_kill(pid, Signal::Interrupt) >= 0 {}
+    expect(
+        wait_for(pid)? == WaitStatus::Exited(0),
+        "the child gets the right sum",
+    )
+}
+
+fn handler_can_hold_back_other_signals() -> Result<(), Failure> {
+    static CALLS_DURING_HANDLER: AtomicU32 = AtomicU32::new(u32::MAX);
+
+    extern "C" fn interrupt_self(_signal: i32) {
+        let _ = signal_self(Signal::Interrupt);
+        CALLS_DURING_HANDLER.store(CALLS.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    let mut action = call_handler(interrupt_self);
+    action.blocked = SignalSet::EMPTY.with(Signal::Interrupt);
+    respond(Signal::Terminate, &action)?;
+    respond(Signal::Interrupt, &call_handler(count_call))?;
+
+    signal_self(Signal::Terminate)?;
+    expect(
+        CALLS_DURING_HANDLER.load(Ordering::Relaxed) == 0,
+        "the second signal waits for the handler",
+    )?;
+    expect(
+        CALLS.load(Ordering::Relaxed) == 1,
+        "the second signal arrives after the handler",
+    )
+}
+
+fn kill_cannot_be_caught() -> Result<(), Failure> {
+    let returned = sys_sigaction(Signal::Kill, &call_handler(count_call));
+    expect(
+        failed_with(returned, Errno::InvalidArgument),
+        "sigaction refuses the signal",
+    )
+}
+
+fn handler_in_kernel_memory_is_refused() -> Result<(), Failure> {
+    let action = SignalAction::call(0xFFFF_8000_0000_0000, 0);
+    expect(
+        failed_with(sys_sigaction(Signal::Terminate, &action), Errno::BadAddress),
+        "sigaction refuses the address",
+    )
+}
+
+fn signal_without_a_stack_ends_the_process() -> Result<(), Failure> {
+    respond(Signal::Terminate, &call_handler(count_call))?;
+    let status = run_in_child(|| {
+        let pid = sys_getpid();
+        // SAFETY: nothing uses the stack again, as this never returns.
+        unsafe {
+            asm!(
+                "xor esp, esp",
+                "syscall",
+                "ud2",
+                in("rax") Syscall::Kill.number(),
+                in("rdi") pid,
+                in("rsi") usize::from(Signal::Terminate.number()),
+                options(noreturn),
+            )
+        }
+    })?;
+    expect(
+        status == WaitStatus::Signaled(Signal::SegmentationFault),
+        "the process ends instead of the kernel",
+    )
+}
+
+fn made_up_signal_frame_ends_the_process() -> Result<(), Failure> {
+    /// Not an address at all, wherever in the frame it ends up.
+    static FRAME: [usize; 64] = [1 << 63; 64];
+    let status = run_in_child(|| {
+        // SAFETY: nothing uses the stack again, as this never returns.
+        unsafe {
+            asm!(
+                "mov rsp, {frame}",
+                "syscall",
+                "ud2",
+                frame = in(reg) ptr::from_ref(&FRAME[8]),
+                in("rax") Syscall::SigReturn.number(),
+                options(noreturn),
+            )
+        }
+    })?;
+    expect(
+        status == WaitStatus::Signaled(Signal::SegmentationFault),
+        "the process ends instead of the kernel",
+    )
+}

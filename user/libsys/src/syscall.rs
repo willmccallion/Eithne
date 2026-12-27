@@ -5,11 +5,11 @@
 //!   RDI, RSI, RDX, R10, R8, R9 = arguments
 //!   RAX = return value (negative errno on error)
 
-use core::arch::asm;
+use core::arch::{asm, naked_asm};
 use core::mem::MaybeUninit;
 use core::ptr;
 
-use abi::{DirEntry, Errno, OpenFlags, Stat, Syscall, decode_result};
+use abi::{DirEntry, Errno, OpenFlags, Signal, SignalAction, Stat, Syscall, decode_result};
 
 #[allow(clippy::inline_always)]
 #[inline(always)]
@@ -213,14 +213,44 @@ pub fn sys_dup2(old_fd: usize, new_fd: usize) -> isize {
 
 /// Send a signal to a process.
 #[must_use]
-pub fn sys_kill(pid: usize, sig: usize) -> isize {
-    unsafe { syscall2(Syscall::Kill, pid, sig) }
+pub fn sys_kill(pid: usize, signal: Signal) -> isize {
+    unsafe { syscall2(Syscall::Kill, pid, signal.number().into()) }
 }
 
-/// Register a signal handler.
+/// Get the ID of the current process.
 #[must_use]
-pub fn sys_sigaction(sig: usize, new_act: usize, old_act: usize) -> isize {
-    unsafe { syscall3(Syscall::SigAction, sig, new_act, old_act) }
+pub fn sys_getpid() -> isize {
+    unsafe { syscall0(Syscall::GetPid) }
+}
+
+/// Choose what happens when `signal` arrives.
+#[must_use]
+pub fn sys_sigaction(signal: Signal, action: &SignalAction) -> isize {
+    let action = ptr::from_ref(action).expose_provenance();
+    unsafe { syscall3(Syscall::SigAction, signal.number().into(), action, 0) }
+}
+
+/// The action that calls `handler` with the signal's number.
+///
+/// A handler can interrupt the program anywhere, so it should do little more
+/// than set a flag.
+#[must_use]
+pub fn call_handler(handler: extern "C" fn(i32)) -> SignalAction {
+    SignalAction::call(
+        handler as *const () as usize,
+        return_from_handler as *const () as usize,
+    )
+}
+
+/// Where signal handlers return to. The kernel resumes what they interrupted.
+#[unsafe(naked)]
+extern "C" fn return_from_handler() -> ! {
+    naked_asm!(
+        "mov eax, {sigreturn}",
+        "syscall",
+        "ud2",
+        sigreturn = const Syscall::SigReturn.number(),
+    )
 }
 
 /// Change the current working directory.
@@ -258,32 +288,6 @@ pub fn sys_sbrk(increment: isize) -> *mut u8 {
         current as *mut u8 // return OLD break (start of newly allocated region)
     }
 }
-
-/// Interrupt signal (Ctrl+C).
-pub const SIGINT: usize = 2;
-/// Broken pipe signal.
-pub const SIGPIPE: usize = 13;
-/// Termination signal.
-pub const SIGTERM: usize = 15;
-
-/// User-space sigaction struct (must match kernel's `SigActionUser` layout).
-#[repr(C)]
-#[derive(Debug)]
-pub struct SigActionUser {
-    /// Signal handler address (or `SIG_DFL`/`SIG_IGN`).
-    pub handler: u64,
-    /// Signal action flags.
-    pub flags: u64,
-    /// Signal mask during handler execution.
-    pub mask: u32,
-    /// Padding for alignment.
-    pub pad: u32,
-}
-
-/// Default signal disposition sentinel.
-pub const SIG_DFL: u64 = 0;
-/// Ignore signal sentinel.
-pub const SIG_IGN: u64 = 1;
 
 /// Negative `EINTR` — syscall interrupted by signal.
 pub const NEG_EINTR: isize = -4;

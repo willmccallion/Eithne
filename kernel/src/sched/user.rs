@@ -5,18 +5,18 @@
 
 use alloc::string::String;
 
+use kernel_core::signal::SignalState;
+
 use crate::arch::x86_64::gdt::{USER_CS, USER_DS};
+use crate::arch::x86_64::syscall::USER_RFLAGS;
 use crate::elf::loader;
 use crate::elf::parser::Elf64Info;
-use crate::ipc::signal::SignalState;
 use crate::println;
 
 use super::context::{InterruptFrame, TaskStack};
 use super::fd::FdTable;
 use super::process::{Task, TaskState};
 use super::traits::TaskId;
-
-const USER_RFLAGS: u64 = 0x202; // IF=1, reserved=1
 
 /// Create a user-mode task from an ELF binary.
 ///

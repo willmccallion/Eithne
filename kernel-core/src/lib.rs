@@ -8,3 +8,4 @@ extern crate std;
 
 pub mod addr;
 pub mod buddy;
+pub mod signal;

@@ -1,11 +1,12 @@
 extern crate alloc;
 use alloc::string::String;
 
+use kernel_core::signal::SignalState;
+
 use super::context::{InterruptFrame, TaskStack};
 use super::fd::FdTable;
 use super::traits::TaskId;
 use crate::arch::x86_64::AddressSpace;
-use crate::ipc::signal::SignalState;
 use crate::mm::heap_range::HeapRange;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

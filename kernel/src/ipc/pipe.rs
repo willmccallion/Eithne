@@ -8,9 +8,8 @@ extern crate alloc;
 
 use alloc::collections::BTreeMap;
 
-use abi::Errno;
+use abi::{Errno, Signal};
 
-use super::signal::SIGPIPE;
 use crate::sync::{IrqSpinlock, Once};
 use crate::{println, sched};
 
@@ -190,7 +189,7 @@ pub fn pipe_write(id: PipeId, buf: &[u8]) -> Result<usize, Errno> {
             // No readers — broken pipe. Send SIGPIPE to the writer.
             if pipe.readers == 0 {
                 if let Some(my_tid) = sched::current_task_id() {
-                    let _ = sched::send_signal_to(my_tid, SIGPIPE);
+                    let _ = sched::send_signal_to(my_tid, Signal::BrokenPipe);
                 }
                 return Err(Errno::BrokenPipe);
             }

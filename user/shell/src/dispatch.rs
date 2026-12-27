@@ -7,10 +7,8 @@ use libsys::io::{
     print_isize,
 };
 use libsys::path::{bytes_to_str, contains_byte, resolve_path, split_first};
-use libsys::syscall::{
-    NEG_EINTR, SIG_DFL, SIGINT, SigActionUser, sys_exec, sys_exit, sys_fork, sys_sigaction,
-    sys_waitpid,
-};
+use libsys::syscall::{NEG_EINTR, sys_exec, sys_exit, sys_fork, sys_sigaction, sys_waitpid};
+use libsys::{Signal, SignalAction};
 
 use crate::builtins::{cmd_cd, cmd_clear, cmd_echo, cmd_exit, cmd_help, cmd_kill, cmd_pwd};
 use crate::exec::{EXEC_FAILURE_EXIT_CODE, build_argv};
@@ -56,13 +54,7 @@ pub fn dispatch_command(input: &[u8], cwd: &mut [u8; 256], cwd_len: &mut usize) 
         match pid.cmp(&0) {
             Ordering::Equal => {
                 // Child: apply redirections.
-                let dfl_act = SigActionUser {
-                    handler: SIG_DFL,
-                    flags: 0,
-                    mask: 0,
-                    pad: 0,
-                };
-                let _ = sys_sigaction(SIGINT, &dfl_act as *const SigActionUser as usize, 0);
+                let _ = sys_sigaction(Signal::Interrupt, &SignalAction::DEFAULT);
 
                 if !apply_redirects(&redir, &cwd[..*cwd_len]) {
                     sys_exit(1);
@@ -137,13 +129,7 @@ fn try_external(cmd: &[u8], args: &[u8], cwd: &[u8]) {
     match pid.cmp(&0) {
         Ordering::Equal => {
             // Child: reset SIGINT to default.
-            let dfl_act = SigActionUser {
-                handler: SIG_DFL,
-                flags: 0,
-                mask: 0,
-                pad: 0,
-            };
-            let _ = sys_sigaction(SIGINT, &dfl_act as *const SigActionUser as usize, 0);
+            let _ = sys_sigaction(Signal::Interrupt, &SignalAction::DEFAULT);
 
             let argv_ptr = build_argv(path.as_bytes(), args);
             let ret = sys_exec(path, argv_ptr);

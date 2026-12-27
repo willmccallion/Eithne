@@ -2,11 +2,11 @@ extern crate alloc;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
-use abi::Errno;
+use abi::{Errno, Signal};
+use kernel_core::signal::SignalState;
 
 use crate::arch::x86_64::AddressSpace;
 use crate::arch::x86_64::paging::kernel_cr3;
-use crate::ipc::signal::{SIGCHLD, send_signal_locked};
 use crate::mm::PhysAddr;
 
 use super::fd::FdTable;
@@ -167,7 +167,7 @@ impl RoundRobinScheduler {
 
         if let Some(parent) = parent {
             self.zombies.push(Zombie { id, parent, status });
-            let _ = send_signal_locked(self, parent, SIGCHLD);
+            let _ = self.send_signal(parent, Signal::ChildExited);
             let _ = self.wake_task(parent);
         }
     }
@@ -253,6 +253,30 @@ impl RoundRobinScheduler {
             return Some(cur);
         }
         self.queue.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Post a signal to a task, waking it if it is blocked in a system call
+    /// that the signal interrupts. Returns false if there is no such process.
+    pub fn send_signal(&mut self, id: TaskId, signal: Signal) -> bool {
+        let Some(task) = self.find_task_mut(id) else {
+            return false;
+        };
+        let Some(signals) = task.signals.as_mut() else {
+            return false;
+        };
+        signals.post(signal);
+        if signals.has_deliverable() && task.state == TaskState::Blocked {
+            task.state = TaskState::Ready;
+        }
+        true
+    }
+
+    /// Whether a signal is waiting for the current task to act on it.
+    pub fn current_has_signal(&self) -> bool {
+        self.current
+            .as_ref()
+            .and_then(|task| task.signals.as_ref())
+            .is_some_and(SignalState::has_deliverable)
     }
 
     /// Mutable access to the current task (used by fork/exec).

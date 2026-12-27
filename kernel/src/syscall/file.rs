@@ -4,10 +4,11 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use abi::{DirEntry, Errno, FileType, OpenFlags, SyscallResult};
+use kernel_core::file_system::NodeKind;
 
 use super::read_path;
 use crate::fs::pipe::open_pipe;
-use crate::fs::{OpenFile, vfs};
+use crate::fs::{self, NodeFile, OpenFile};
 use crate::mm::user_memory::{UserPtr, UserSlice, write_bytes};
 use crate::process::with_current_process;
 
@@ -48,8 +49,7 @@ pub fn sys_write(args: &[usize; 6]) -> SyscallResult {
 pub fn sys_open(args: &[usize; 6]) -> SyscallResult {
     let path = read_path(args[0])?;
     let flags = OpenFlags::from_bits(args[1] as u32);
-    let file = vfs::open(path.as_str(), flags)?;
-    add_open_file(OpenFile::Stored(file))
+    add_open_file(OpenFile::Node(NodeFile::open(&path, flags)?))
 }
 
 /// `sys_close(fd) -> 0`
@@ -93,21 +93,21 @@ pub fn sys_dup2(args: &[usize; 6]) -> SyscallResult {
 /// `sys_stat(path_ptr, statbuf_ptr) -> 0`
 pub fn sys_stat(args: &[usize; 6]) -> SyscallResult {
     let path = read_path(args[0])?;
-    UserPtr::new(args[1]).write(&vfs::stat(path.as_str())?)?;
+    UserPtr::new(args[1]).write(&fs::stat(&path)?)?;
     Ok(0)
 }
 
 /// `sys_mkdir(path_ptr, mode) -> 0`
 pub fn sys_mkdir(args: &[usize; 6]) -> SyscallResult {
     let path = read_path(args[0])?;
-    vfs::mkdir(path.as_str())?;
+    fs::create(&path, NodeKind::Directory)?;
     Ok(0)
 }
 
 /// `sys_unlink(path_ptr) -> 0`
 pub fn sys_unlink(args: &[usize; 6]) -> SyscallResult {
     let path = read_path(args[0])?;
-    vfs::unlink(path.as_str())?;
+    fs::unlink(&path)?;
     Ok(0)
 }
 
@@ -116,7 +116,7 @@ pub fn sys_readdir(args: &[usize; 6]) -> SyscallResult {
     let path = read_path(args[0])?;
     let buf_len = args[2];
 
-    let entries = vfs::readdir(path.as_str())?;
+    let entries = fs::read_directory(&path)?;
     let count = entries.len().min(buf_len / size_of::<DirEntry>());
     UserPtr::new(args[1]).write_all(&entries[..count])?;
     Ok(count * size_of::<DirEntry>())
@@ -140,8 +140,7 @@ pub fn sys_getcwd(args: &[usize; 6]) -> SyscallResult {
 pub fn sys_chdir(args: &[usize; 6]) -> SyscallResult {
     let path = read_path(args[0])?;
 
-    let stat = vfs::stat(path.as_str())?;
-    if stat.file_type != FileType::Directory {
+    if fs::stat(&path)?.file_type != FileType::Directory {
         return Err(Errno::NotADirectory);
     }
 

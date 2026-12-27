@@ -19,6 +19,10 @@ use core::ptr::NonNull;
 use core::slice;
 
 use abi::OpenFlags;
+use fs::NodeFile;
+use kernel_core::file_system::NodeKind;
+use kernel_core::path::AbsolutePath;
+use mm::addr::{PhysAddr, phys_to_virt};
 use mm::layout::KERNEL_VIRT_BASE;
 use uefi::CStr16;
 use uefi::boot::{self, MemoryType};
@@ -37,6 +41,15 @@ struct EspBinary {
     len: usize,
     /// Target VFS path (e.g. "/bin/shell").
     vfs_path: &'static str,
+}
+
+impl EspBinary {
+    /// What was loaded, once the direct map is in place.
+    fn contents(&self) -> &[u8] {
+        let start = phys_to_virt(PhysAddr::new(self.ptr.as_ptr() as u64));
+        // SAFETY: `len` bytes were loaded there, and the memory is never freed.
+        unsafe { slice::from_raw_parts(start.as_ptr::<u8>(), self.len) }
+    }
 }
 
 /// Collection of ELF binaries loaded from ESP before `exit_boot_services`.
@@ -227,7 +240,6 @@ fn kernel_main(
     arch::init_interrupts();
     arch::syscall::init();
 
-    fs::init();
     arch::serial::enable_rx_interrupt();
     drivers::block::init();
 
@@ -237,16 +249,14 @@ fn kernel_main(
         println!("[fb] framebuffer console initialized");
     }
 
-    store_esp_binaries_in_vfs(esp_bins);
+    create_directories();
+    store_programs(esp_bins);
 
     // The first program on the boot disk becomes the init process.
-    if let Some(ref bin) = esp_bins.entries[0] {
-        let phys_addr = bin.ptr.as_ptr() as u64;
-        let virt_ptr = mm::addr::phys_to_virt(mm::addr::PhysAddr::new(phys_addr));
-        let elf_data = unsafe { slice::from_raw_parts(virt_ptr.as_ptr::<u8>(), bin.len) };
-        if let Err(errno) = process::start_first(elf_data) {
-            println!("[init] cannot start {}: {:?}", bin.vfs_path, errno);
-        }
+    if let Some(bin) = &esp_bins.entries[0]
+        && let Err(errno) = process::start_first(bin.contents())
+    {
+        println!("[init] cannot start {}: {errno:?}", bin.vfs_path);
     }
 
     println!("[eithne] initialization complete - entering scheduler loop.");
@@ -254,36 +264,24 @@ fn kernel_main(
     sched::run_tasks()
 }
 
-/// Store all ESP-loaded binaries into the VFS.
-fn store_esp_binaries_in_vfs(bins: &EspBinaries) {
-    // Create standard Unix directory hierarchy.
-    for dir in ["/bin", "/dev", "/etc", "/home", "/tmp", "/var"] {
-        if let Err(e) = fs::vfs::mkdir(dir) {
-            println!("[init] warning: mkdir {} failed: {:?}", dir, e);
+/// Create the directories that programs expect.
+fn create_directories() {
+    for path in ["/bin", "/dev", "/etc", "/home", "/tmp", "/var"] {
+        let directory = AbsolutePath::root().join(path);
+        if let Err(errno) = fs::create(&directory, NodeKind::Directory) {
+            println!("[init] cannot create {path}: {errno:?}");
         }
     }
+}
 
-    for entry in &bins.entries[..bins.count] {
-        let Some(bin) = entry else { continue };
-
-        let phys_addr = bin.ptr.as_ptr() as u64;
-        let virt_ptr = mm::addr::phys_to_virt(mm::addr::PhysAddr::new(phys_addr));
-        let elf_data = unsafe { slice::from_raw_parts(virt_ptr.as_ptr::<u8>(), bin.len) };
-
-        let file = match fs::vfs::open(
-            bin.vfs_path,
-            OpenFlags::WRITE_ONLY | OpenFlags::CREATE | OpenFlags::TRUNCATE,
-        ) {
-            Ok(file) => file,
-            Err(e) => {
-                println!("[init] failed to create {}: {:?}", bin.vfs_path, e);
-                continue;
-            }
-        };
-
-        match file.write(elf_data) {
-            Ok(n) => println!("[init] wrote {} bytes to {}", n, bin.vfs_path),
-            Err(e) => println!("[init] write to {} failed: {:?}", bin.vfs_path, e),
+/// Store the programs from the boot disk as files.
+fn store_programs(bins: &EspBinaries) {
+    for bin in bins.entries.iter().flatten() {
+        let path = AbsolutePath::root().join(bin.vfs_path);
+        let stored = NodeFile::open(&path, OpenFlags::WRITE_ONLY | OpenFlags::CREATE)
+            .and_then(|file| file.write(bin.contents()));
+        if let Err(errno) = stored {
+            println!("[init] cannot store {}: {errno:?}", bin.vfs_path);
         }
     }
 }

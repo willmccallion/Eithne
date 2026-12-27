@@ -4,6 +4,7 @@ mod addresses;
 mod allocation;
 mod cpu;
 mod descriptors;
+mod devices;
 mod faults;
 mod files;
 mod memory;
@@ -33,6 +34,7 @@ pub const SUITES: &[&[Case]] = &[
     allocation::CASES,
     cpu::CASES,
     descriptors::CASES,
+    devices::CASES,
     faults::CASES,
     files::CASES,
     memory::CASES,

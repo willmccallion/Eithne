@@ -20,6 +20,11 @@ pub const CASES: &[Case] = cases![
     unlinked_files_are_gone,
     opening_a_missing_file_fails,
     readdir_lists_new_entries,
+    appended_writes_do_not_overwrite_each_other,
+    an_unlinked_file_lasts_until_it_is_closed,
+    unlinked_files_free_their_storage,
+    a_refused_open_keeps_no_storage,
+    directories_cannot_be_opened_for_writing,
     write_only_files_cannot_be_read,
 ];
 
@@ -128,6 +133,84 @@ fn readdir_lists_new_entries() -> Result<(), Failure> {
         entries[1].name() == b"inner" && entries[1].file_type == FileType::Directory,
         "the directory comes second",
     )
+}
+
+fn appended_writes_do_not_overwrite_each_other() -> Result<(), Failure> {
+    let flags = OpenFlags::WRITE_ONLY | OpenFlags::CREATE | OpenFlags::APPEND;
+    let first = succeeds("open", sys_open("/tmp/log", flags))?;
+    let second = succeeds("open", sys_open("/tmp/log", flags))?;
+    for (fd, text) in [(first, b"one"), (second, b"two"), (first, b"six")] {
+        let _ = succeeds("write", sys_write(fd, text))?;
+    }
+    expect_contents("/tmp/log", b"onetwosix")
+}
+
+fn an_unlinked_file_lasts_until_it_is_closed() -> Result<(), Failure> {
+    write_file("/tmp/unlinked", REPLACE, b"still here")?;
+    let fd = succeeds("open", sys_open("/tmp/unlinked", OpenFlags::READ_ONLY))?;
+    let _ = succeeds("unlink", sys_unlink("/tmp/unlinked"))?;
+    write_file("/tmp/unlinked", REPLACE, b"another file")?;
+
+    let mut buffer = [0; 16];
+    let length = succeeds("read", sys_read(fd, &mut buffer))?;
+    expect(
+        &buffer[..length] == b"still here",
+        "the open file keeps its contents",
+    )
+}
+
+/// So many files of 64 KiB need more memory than the test machine has.
+const STORAGE_ROUNDS: usize = 1000;
+
+fn write_64_kib(fd: usize) -> Result<(), Failure> {
+    let page = [7; 4096];
+    for _ in 0..16 {
+        let written = succeeds("write", sys_write(fd, &page))?;
+        expect(written == page.len(), "write takes every byte")?;
+    }
+    Ok(())
+}
+
+fn unlinked_files_free_their_storage() -> Result<(), Failure> {
+    for _ in 0..STORAGE_ROUNDS {
+        let fd = succeeds("open", sys_open("/tmp/large", REPLACE))?;
+        write_64_kib(fd)?;
+        let _ = succeeds("close", sys_close(fd))?;
+        let _ = succeeds("unlink", sys_unlink("/tmp/large"))?;
+    }
+    Ok(())
+}
+
+fn a_refused_open_keeps_no_storage() -> Result<(), Failure> {
+    let mut last = succeeds("open", sys_open("/tmp/filler", REPLACE))?;
+    while let Ok(fd) = succeeds("open", sys_open("/tmp/filler", OpenFlags::READ_ONLY)) {
+        last = fd;
+    }
+    for _ in 0..STORAGE_ROUNDS {
+        let _ = succeeds("close", sys_close(last))?;
+        let fd = succeeds("open", sys_open("/tmp/refused", REPLACE))?;
+        write_64_kib(fd)?;
+        expect(
+            failed_with(
+                sys_open("/tmp/refused", OpenFlags::READ_ONLY),
+                Errno::NoMemory,
+            ),
+            "no descriptor is left",
+        )?;
+        let _ = succeeds("unlink", sys_unlink("/tmp/refused"))?;
+    }
+    Ok(())
+}
+
+fn directories_cannot_be_opened_for_writing() -> Result<(), Failure> {
+    for flags in [OpenFlags::WRITE_ONLY, OpenFlags::READ_WRITE, REPLACE] {
+        expect(
+            failed_with(sys_open("/tmp", flags), Errno::IsADirectory),
+            "open refuses the directory",
+        )?;
+    }
+    let _ = succeeds("open", sys_open("/tmp", OpenFlags::READ_ONLY))?;
+    Ok(())
 }
 
 fn write_only_files_cannot_be_read() -> Result<(), Failure> {

@@ -5,7 +5,7 @@ use libsys::{Errno, WaitStatus};
 
 use super::{Case, cases};
 use crate::check::{Failure, expect, failed_with, succeeds};
-use crate::child::{spawn, wait_for};
+use crate::child::{run_in_child, spawn, wait_for};
 
 pub const CASES: &[Case] = cases![
     child_output_reaches_the_parent,
@@ -13,6 +13,8 @@ pub const CASES: &[Case] = cases![
     reading_after_the_last_writer_closes_returns_zero,
     duplicated_descriptors_share_the_pipe,
     closed_descriptors_are_refused,
+    each_end_goes_one_way,
+    several_readers_can_wait_at_once,
 ];
 
 /// More than a pipe holds, so the writer has to wait for the reader.
@@ -104,5 +106,43 @@ fn closed_descriptors_are_refused() -> Result<(), Failure> {
     expect(
         failed_with(sys_write(pipe.write_fd, b"x"), Errno::InvalidArgument),
         "write rejects a closed descriptor",
+    )?;
+    expect(
+        failed_with(sys_close(pipe.write_fd), Errno::InvalidArgument),
+        "close rejects a closed descriptor",
     )
+}
+
+fn each_end_goes_one_way() -> Result<(), Failure> {
+    let pipe = open_pipe()?;
+    let _ = succeeds("write", sys_write(pipe.write_fd, b"x"))?;
+    expect(
+        failed_with(
+            sys_read(pipe.write_fd, &mut [0; 1]),
+            Errno::PermissionDenied,
+        ),
+        "the writing end cannot be read",
+    )?;
+    expect(
+        failed_with(sys_write(pipe.read_fd, b"x"), Errno::PermissionDenied),
+        "the reading end cannot be written to",
+    )
+}
+
+fn several_readers_can_wait_at_once() -> Result<(), Failure> {
+    let pipe = open_pipe()?;
+    let read_one = || u8::from(sys_read(pipe.read_fd, &mut [0; 1]) != 1);
+    let readers = [spawn(read_one)?, spawn(read_one)?, spawn(read_one)?];
+    // This child has its turn after the readers, so they are waiting by then.
+    let _ = run_in_child(|| 0)?;
+    for _ in readers {
+        let _ = succeeds("write", sys_write(pipe.write_fd, b"x"))?;
+    }
+    for reader in readers {
+        expect(
+            wait_for(reader)? == WaitStatus::Exited(0),
+            "every reader gets a byte",
+        )?;
+    }
+    Ok(())
 }

@@ -1,7 +1,6 @@
 //! Sharing the CPU between tasks.
 
 mod children;
-pub mod fd;
 mod scheduler;
 pub mod stack;
 mod task;
@@ -16,7 +15,6 @@ use crate::arch::cpu::{InterruptGuard, halt, wait_for_interrupt};
 use crate::arch::trap_frame::TrapFrame;
 use crate::process::Process;
 use crate::sync::IrqSpinlock;
-use fd::FdTable;
 use scheduler::Scheduler;
 use stack::TaskStack;
 use task::TaskBody;
@@ -47,17 +45,6 @@ pub fn run_tasks() -> ! {
 /// Let a new process run, starting with the registers in `first_frame`.
 pub fn spawn(process: Process, stack: TaskStack, first_frame: TrapFrame) -> TaskId {
     SCHEDULER.lock().add(process, stack, first_frame)
-}
-
-/// Run a closure with mutable access to the current task's file descriptor table.
-///
-/// The scheduler lock is held for the duration of the closure. The closure
-/// must NOT call back into the scheduler (no blocking, yielding, etc.).
-pub fn with_current_fd_table<F, R>(f: F) -> Result<R, Errno>
-where
-    F: FnOnce(&mut FdTable) -> Result<R, Errno>,
-{
-    with_current_task(|task| f(&mut task.process.files))
 }
 
 /// Count a timer tick.

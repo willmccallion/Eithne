@@ -1,176 +1,92 @@
 //! System calls on files, directories and pipes.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use abi::{DirEntry, Errno, FileType, OpenFlags, Signal, SyscallResult};
-use kernel_core::input::Input;
+use abi::{DirEntry, Errno, FileType, OpenFlags, SyscallResult};
 
 use super::read_path;
-use crate::drivers::serial;
-use crate::fs::vfs;
-use crate::ipc::pipe::{self, PipeHandle};
+use crate::fs::pipe::open_pipe;
+use crate::fs::{OpenFile, vfs};
 use crate::mm::user_memory::{UserPtr, UserSlice, write_bytes};
-use crate::process::signal::signal_current;
 use crate::process::with_current_process;
-use crate::sched::fd::FdKind;
-use crate::{console, sched};
 
-/// The standard streams, which are the console until something replaces them.
-const STDIN: usize = 0;
-const STDOUT: usize = 1;
-const STDERR: usize = 2;
+/// The file that a descriptor of the current process stands for.
+fn open_file(fd: usize) -> Result<Arc<OpenFile>, Errno> {
+    with_current_process(|process| process.files.get(fd))
+}
 
-/// Read what was typed at the console, waiting until there is something.
-///
-/// Ctrl+C interrupts the program that reads it, which may be later than when
-/// it was typed.
-fn read_console(buffer: &mut [u8]) -> SyscallResult {
-    loop {
-        match serial::read(buffer)? {
-            Input::Typed(length) => return Ok(length),
-            Input::Interrupt => signal_current(Signal::Interrupt)?,
-        }
-    }
+/// Give the current process a descriptor for `file`, or else close it.
+fn add_open_file(file: OpenFile) -> Result<usize, Errno> {
+    // This reference keeps a refused file open until the scheduler is unlocked.
+    let file = Arc::new(file);
+    with_current_process(|process| process.files.insert(Arc::clone(&file)))
+}
+
+fn close(fd: usize) -> Result<(), Errno> {
+    with_current_process(|process| process.files.remove(fd)).map(drop)
 }
 
 /// `sys_read(fd, buf_ptr, len) -> bytes_read`
 pub fn sys_read(args: &[usize; 6]) -> SyscallResult {
-    let fd = args[0];
-    let buffer = UserSlice::new(args[1], args[2])?;
-
-    match sched::with_current_fd_table(|table| table.get_kind(fd))? {
-        Some(FdKind::Pipe(pipe_end)) => buffer
-            .first_piece()
-            .write_with(|piece| pipe::pipe_read(pipe_end.pipe_id, piece)),
-        Some(FdKind::Vfs(file)) => buffer.write_with(|piece| vfs::read(file, piece)),
-        None if fd == STDIN => buffer.first_piece().write_with(read_console),
-        None => Err(Errno::InvalidArgument),
+    let file = open_file(args[0])?;
+    let mut target = UserSlice::new(args[1], args[2])?;
+    if file.waits_for_input() {
+        target = target.first_piece();
     }
+    target.write_with(|piece| file.read(piece))
 }
 
 /// `sys_write(fd, buf_ptr, len) -> bytes_written`
 pub fn sys_write(args: &[usize; 6]) -> SyscallResult {
-    let fd = args[0];
-    let contents = UserSlice::new(args[1], args[2])?;
-
-    match sched::with_current_fd_table(|table| table.get_kind(fd))? {
-        Some(FdKind::Pipe(pipe_end)) => {
-            contents.read_with(|piece| pipe::pipe_write(pipe_end.pipe_id, piece))
-        }
-        Some(FdKind::Vfs(file)) => contents.read_with(|piece| vfs::write(file, piece)),
-        None if fd == STDOUT || fd == STDERR => contents.read_with(|piece| {
-            console::write(piece);
-            Ok(piece.len())
-        }),
-        None => Err(Errno::InvalidArgument),
-    }
+    let file = open_file(args[0])?;
+    let source = UserSlice::new(args[1], args[2])?;
+    source.read_with(|piece| file.write(piece))
 }
 
 /// `sys_open(path_ptr, flags, mode) -> fd`
 pub fn sys_open(args: &[usize; 6]) -> SyscallResult {
     let path = read_path(args[0])?;
     let flags = OpenFlags::from_bits(args[1] as u32);
-
-    let handle = vfs::open(path.as_str(), flags)?;
-    let fd = sched::with_current_fd_table(|fdt| fdt.alloc_fd(handle))?;
-    Ok(fd)
+    let file = vfs::open(path.as_str(), flags)?;
+    add_open_file(OpenFile::Stored(file))
 }
 
 /// `sys_close(fd) -> 0`
 pub fn sys_close(args: &[usize; 6]) -> SyscallResult {
-    let fd = args[0];
-
-    // Check if this is a default stdio slot (None in the table).
-    let kind = sched::with_current_fd_table(|fdt| fdt.get_kind(fd));
-    match kind {
-        Ok(None) | Err(_) => return Ok(0), // closing default stdio or already closed
-        Ok(Some(_)) => {}                  // has a real entry — close it below
-    }
-
-    // Extract the entry from the table (under scheduler lock).
-    let kind = sched::with_current_fd_table(|fdt| fdt.close(fd))?;
-    close_kind(kind)?;
+    close(args[0])?;
     Ok(0)
 }
 
-/// Close what a descriptor stood for. The scheduler must not be locked.
-fn close_kind(kind: FdKind) -> Result<(), Errno> {
-    match kind {
-        FdKind::Vfs(file) => vfs::close(file),
-        FdKind::Pipe(pipe_end) => {
-            pipe::pipe_close(pipe_end);
-            Ok(())
-        }
-    }
-}
-
 /// `sys_pipe(fds_ptr) -> 0`
+///
+/// Stores the descriptors of the reading and the writing end. If this fails,
+/// the program has neither.
 pub fn sys_pipe(args: &[usize; 6]) -> SyscallResult {
-    let (reader, writer) = pipe::pipe_create().ok_or(Errno::NoMemory)?;
-    let opened = open_pipe_ends(reader, writer, UserPtr::new(args[0]));
-    if opened.is_err() {
-        pipe::pipe_close(reader);
-        pipe::pipe_close(writer);
+    let (reader, writer) = open_pipe();
+    let read_fd = add_open_file(OpenFile::PipeReader(reader))?;
+    let write_fd = match add_open_file(OpenFile::PipeWriter(writer)) {
+        Ok(fd) => fd,
+        Err(errno) => {
+            close(read_fd)?;
+            return Err(errno);
+        }
+    };
+    let stored = UserPtr::new(args[0]).write_all(&[read_fd as i32, write_fd as i32]);
+    if stored.is_err() {
+        close(read_fd)?;
+        close(write_fd)?;
     }
-    opened.map(|()| 0)
-}
-
-/// Give the current task descriptors for both ends of a pipe and tell it their
-/// numbers. If this fails, the task has neither.
-fn open_pipe_ends(
-    reader: PipeHandle,
-    writer: PipeHandle,
-    user_fds: UserPtr<i32>,
-) -> Result<(), Errno> {
-    let read_fd = sched::with_current_fd_table(|table| table.alloc_fd_pipe(reader))?;
-    let write_fd = sched::with_current_fd_table(|table| table.alloc_fd_pipe(writer))
-        .inspect_err(|_| forget_fd(read_fd))?;
-    user_fds
-        .write_all(&[read_fd as i32, write_fd as i32])
-        .inspect_err(|_| {
-            forget_fd(read_fd);
-            forget_fd(write_fd);
-        })
-}
-
-/// Take a descriptor away from the current task without closing what it is for.
-fn forget_fd(fd: usize) {
-    let _ = sched::with_current_fd_table(|table| table.close(fd));
+    stored.map(|()| 0)
 }
 
 /// `sys_dup2(old_fd, new_fd) -> new_fd`
 pub fn sys_dup2(args: &[usize; 6]) -> SyscallResult {
-    let old_fd = args[0];
-    let new_fd = args[1];
-
-    if new_fd >= 256 {
-        return Err(Errno::InvalidArgument);
-    }
-
-    if old_fd == new_fd {
-        // POSIX: if old_fd == new_fd and old_fd is valid, just return it.
-        // Validate that old_fd is open.
-        let _ = sched::with_current_fd_table(|fdt| fdt.get_kind(old_fd))?;
-        return Ok(new_fd);
-    }
-
-    let source_kind = sched::with_current_fd_table(|fdt| {
-        let kind = fdt.get_kind(old_fd)?;
-        kind.ok_or(Errno::InvalidArgument)
-    })?;
-
-    let new_kind = match source_kind {
-        FdKind::Vfs(file) => FdKind::Vfs(vfs::dup(file).map_err(|_| Errno::Io)?),
-        FdKind::Pipe(pipe_end) => {
-            pipe::pipe_clone(&pipe_end);
-            FdKind::Pipe(pipe_end)
-        }
-    };
-
-    let evicted = sched::with_current_fd_table(|fdt| Ok(fdt.set_fd(new_fd, new_kind)))?;
-    if let Some(kind) = evicted {
-        let _ = close_kind(kind);
-    }
+    let [old_fd, new_fd, ..] = *args;
+    let file = open_file(old_fd)?;
+    // What this returns is dropped, and so closed, with the scheduler unlocked.
+    let _replaced =
+        with_current_process(|process| process.files.replace(new_fd, Arc::clone(&file)))?;
     Ok(new_fd)
 }
 

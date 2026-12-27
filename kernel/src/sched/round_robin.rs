@@ -2,6 +2,8 @@ extern crate alloc;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
+use abi::Errno;
+
 use super::process::{Task, TaskState};
 use super::traits::{Scheduler, TaskId};
 
@@ -26,7 +28,7 @@ pub struct RoundRobinScheduler {
 
 const TIMESLICE: usize = 2;
 
-/// Returned by `prepare_switch`; caller must drop the lock before using it.
+/// What the CPU needs to go from one task to the next.
 pub struct PendingSwitch {
     /// Where to write the outgoing task's saved RSP.
     pub old_rsp_ptr: *mut u64,
@@ -76,8 +78,11 @@ impl RoundRobinScheduler {
         self.queue.remove(pos)
     }
 
-    /// Cooperative switch: caller will write outgoing RSP via `old_rsp_ptr`.
-    pub fn prepare_switch(&mut self) -> Option<PendingSwitch> {
+    /// Make the next ready task the current one, if there is one.
+    ///
+    /// The CPU still runs the previous task then, so interrupts must stay off
+    /// until the caller has acted on the returned switch.
+    pub fn switch_to_next(&mut self) -> Option<PendingSwitch> {
         let mut next = self.pop_next_ready()?;
         next.state = TaskState::Running;
         self.ticks_remaining = TIMESLICE;
@@ -115,39 +120,6 @@ impl RoundRobinScheduler {
             new_kstack_top,
             new_cr3,
         })
-    }
-
-    /// Preemptive switch: outgoing RSP is supplied directly.
-    /// Returns (new_rsp, new_kstack_top, new_cr3) or None if no ready task.
-    pub fn prepare_switch_preempt(&mut self, interrupted_rsp: u64) -> Option<(u64, u64, u64)> {
-        let mut next = self.pop_next_ready()?;
-        next.state = TaskState::Running;
-        self.ticks_remaining = TIMESLICE;
-        let new_rsp = next.saved_rsp;
-        let new_kstack_top = next.stack.top().as_u64();
-        let new_cr3 = Self::task_cr3(&next);
-
-        if let Some(mut prev) = self.current.take() {
-            if prev.state == TaskState::Dead {
-                // Convert to zombie before dropping resources.
-                let id = prev.id;
-                let parent = prev.parent.unwrap_or(TaskId(0));
-                let status = prev.exit_code.unwrap_or(0);
-                prev.aspace = None;
-                prev.fd_table = None;
-                self.zombies.push(Zombie { id, parent, status });
-                drop(prev);
-            } else {
-                if prev.state == TaskState::Running {
-                    prev.state = TaskState::Ready;
-                }
-                prev.saved_rsp = interrupted_rsp;
-                self.queue.push_back(prev);
-            }
-        }
-
-        self.current = Some(next);
-        Some((new_rsp, new_kstack_top, new_cr3))
     }
 
     /// Access the current task's file descriptor table mutably.
@@ -210,7 +182,7 @@ impl RoundRobinScheduler {
     ///
     /// If `child_pid` is `u64::MAX`, any zombie child of `parent` is accepted.
     /// Returns `(child_tid, wait_status)` and removes the zombie.
-    pub fn collect_zombie(&mut self, parent: TaskId, child_pid: u64) -> Option<(TaskId, i32)> {
+    fn collect_zombie(&mut self, parent: TaskId, child_pid: u64) -> Option<(TaskId, i32)> {
         let pos = self
             .zombies
             .iter()
@@ -219,9 +191,25 @@ impl RoundRobinScheduler {
         Some((z.id, z.status))
     }
 
+    /// Look for an ended child of the current task, as `(child_pid, status)`.
+    ///
+    /// Returns None while the caller has to wait, and an error if it has no
+    /// children. `u64::MAX` stands for any child.
+    pub fn poll_child(&mut self, child_pid: u64) -> Option<Result<(u64, i32), Errno>> {
+        let my_id = self.current_id()?;
+        if let Some((child, status)) = self.collect_zombie(my_id, child_pid) {
+            return Some(Ok((child.0, status)));
+        }
+        if self.has_children(my_id) {
+            None
+        } else {
+            Some(Err(Errno::NoChildren))
+        }
+    }
+
     /// Check whether `parent` has any living children (in queue or current)
     /// or zombie children.
-    pub fn has_children(&self, parent: TaskId) -> bool {
+    fn has_children(&self, parent: TaskId) -> bool {
         if self.zombies.iter().any(|z| z.parent == parent) {
             return true;
         }

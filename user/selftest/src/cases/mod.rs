@@ -12,6 +12,7 @@ mod memory;
 mod pipes;
 mod processes;
 mod programs;
+mod shortage;
 mod signals;
 
 use crate::check::Failure;
@@ -43,5 +44,6 @@ pub const SUITES: &[&[Case]] = &[
     pipes::CASES,
     processes::CASES,
     programs::CASES,
+    shortage::CASES,
     signals::CASES,
 ];

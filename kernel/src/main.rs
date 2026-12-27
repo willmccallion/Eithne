@@ -1,7 +1,6 @@
 //! eithne UEFI kernel.
 #![no_std]
 #![no_main]
-#![allow(dead_code, unused_imports)]
 
 extern crate alloc;
 

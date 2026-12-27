@@ -9,7 +9,7 @@ use core::sync::atomic::{Ordering, fence};
 
 use kernel_core::buddy::Order;
 
-use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt, virt_to_phys};
+use crate::mm::addr::{PAGE_SIZE, phys_to_virt};
 use crate::mm::frame;
 
 /// Virtqueue descriptor (16 bytes).

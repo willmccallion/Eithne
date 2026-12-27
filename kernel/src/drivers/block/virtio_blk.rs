@@ -30,7 +30,6 @@ const PCI_CAP_VENDOR: u8 = 0x09;
 /// Virtio PCI capability types.
 const VIRTIO_PCI_CAP_COMMON_CFG: u8 = 1;
 const VIRTIO_PCI_CAP_NOTIFY_CFG: u8 = 2;
-const VIRTIO_PCI_CAP_ISR_CFG: u8 = 3;
 const VIRTIO_PCI_CAP_DEVICE_CFG: u8 = 4;
 
 /// Virtio device status bits.
@@ -38,9 +37,6 @@ const VIRTIO_STATUS_ACKNOWLEDGE: u8 = 1;
 const VIRTIO_STATUS_DRIVER: u8 = 2;
 const VIRTIO_STATUS_DRIVER_OK: u8 = 4;
 const VIRTIO_STATUS_FEATURES_OK: u8 = 8;
-
-/// Virtio feature bit: device conforms to virtio 1.x spec.
-const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 
 /// Block request types.
 const VIRTIO_BLK_T_IN: u32 = 0;
@@ -96,31 +92,18 @@ struct VirtioPciCaps {
     notify_base: *mut u8,
     /// Multiplier for per-queue notification offset.
     notify_off_multiplier: u32,
-    /// MMIO pointer to ISR status.
-    isr_cfg: *mut u8,
     /// MMIO pointer to device-specific config.
     device_cfg: *mut u8,
 }
 
 /// Resolve a virtio PCI capability to a virtual MMIO address.
-fn resolve_cap_addr(addr: pci::PciAddress, cap_offset: u8) -> (*mut u8, u32) {
+fn resolve_cap_addr(addr: pci::PciAddress, cap_offset: u8) -> *mut u8 {
     let bar_idx = pci::config_read8(addr.bus, addr.device, addr.function, cap_offset + 4);
-    let bar = pci::parse_bar(addr, bar_idx);
-    let pci::Bar::Memory {
-        base_addr: bar_base,
-        ..
-    } = bar
-    else {
-        return (ptr::null_mut(), 0);
+    let Some(bar_base) = pci::memory_bar_base(addr, bar_idx) else {
+        return ptr::null_mut();
     };
-
-    let cap_bar_offset =
-        pci::config_read32(addr.bus, addr.device, addr.function, cap_offset + 8) as u64;
-    let cap_length = pci::config_read32(addr.bus, addr.device, addr.function, cap_offset + 12);
-
-    let phys = PhysAddr::new(bar_base + cap_bar_offset);
-    let virt = phys_to_virt(phys);
-    (virt.as_mut_ptr(), cap_length)
+    let offset_in_bar = pci::config_read32(addr.bus, addr.device, addr.function, cap_offset + 8);
+    phys_to_virt(PhysAddr::new(bar_base + u64::from(offset_in_bar))).as_mut_ptr()
 }
 
 /// Discover all virtio PCI capabilities for a device.
@@ -129,7 +112,6 @@ fn discover_caps(addr: pci::PciAddress) -> Option<VirtioPciCaps> {
         common_cfg: ptr::null_mut(),
         notify_base: ptr::null_mut(),
         notify_off_multiplier: 0,
-        isr_cfg: ptr::null_mut(),
         device_cfg: ptr::null_mut(),
     };
 
@@ -142,23 +124,16 @@ fn discover_caps(addr: pci::PciAddress) -> Option<VirtioPciCaps> {
 
         match cfg_type {
             VIRTIO_PCI_CAP_COMMON_CFG => {
-                let (ptr, _) = resolve_cap_addr(addr, cap_offset);
-                caps.common_cfg = ptr.cast();
+                caps.common_cfg = resolve_cap_addr(addr, cap_offset).cast();
             }
             VIRTIO_PCI_CAP_NOTIFY_CFG => {
-                let (ptr, _) = resolve_cap_addr(addr, cap_offset);
-                caps.notify_base = ptr;
+                caps.notify_base = resolve_cap_addr(addr, cap_offset);
                 // notify_off_multiplier is at capability offset + 16.
                 caps.notify_off_multiplier =
                     pci::config_read32(addr.bus, addr.device, addr.function, cap_offset + 16);
             }
-            VIRTIO_PCI_CAP_ISR_CFG => {
-                let (ptr, _) = resolve_cap_addr(addr, cap_offset);
-                caps.isr_cfg = ptr;
-            }
             VIRTIO_PCI_CAP_DEVICE_CFG => {
-                let (ptr, _) = resolve_cap_addr(addr, cap_offset);
-                caps.device_cfg = ptr;
+                caps.device_cfg = resolve_cap_addr(addr, cap_offset);
             }
             _ => {}
         }
@@ -176,8 +151,6 @@ fn discover_caps(addr: pci::PciAddress) -> Option<VirtioPciCaps> {
 struct VirtioBlkInner {
     /// The request virtqueue.
     vq: SplitVirtqueue,
-    /// MMIO pointer to common cfg.
-    common_cfg: *mut VirtioPciCommonCfg,
     /// MMIO pointer to notification area.
     notify_base: *mut u8,
     /// Notify offset multiplier.
@@ -479,7 +452,6 @@ impl VirtioBlkDevice {
         Some(Self {
             inner: IrqSpinlock::new(VirtioBlkInner {
                 vq,
-                common_cfg: cfg,
                 notify_base: caps.notify_base,
                 notify_off_multiplier: caps.notify_off_multiplier,
                 queue_notify_off,
@@ -502,21 +474,4 @@ pub fn init() {
     } else {
         println!("[virtio-blk] no device found");
     }
-}
-
-/// Read a block from the virtio block device.
-pub fn read_block(lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
-    let dev = VIRTIO_BLK.get().ok_or(IoError::DeviceNotReady)?;
-    dev.read_block(lba, buf)
-}
-
-/// Write a block to the virtio block device.
-pub fn write_block(lba: u64, buf: &[u8]) -> Result<(), IoError> {
-    let dev = VIRTIO_BLK.get().ok_or(IoError::DeviceNotReady)?;
-    dev.write_block(lba, buf)
-}
-
-/// Get the capacity in sectors, or 0 if no device.
-pub fn capacity() -> u64 {
-    VIRTIO_BLK.get().map_or(0, |dev| dev.inner.lock().capacity)
 }

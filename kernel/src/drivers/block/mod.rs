@@ -1,4 +1,5 @@
 //! Devices that store fixed-size blocks.
+#![expect(dead_code, reason = "the disk is set up, but nothing uses it yet")]
 
 mod virtio_blk;
 mod virtqueue;

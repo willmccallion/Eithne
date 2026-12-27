@@ -2,9 +2,6 @@
 //!
 //! Manages the 8259 PIC for hardware interrupt routing.
 
-use core::sync::atomic::{AtomicU64, Ordering};
-
-use super::idt::InterruptFrame;
 use super::io::{inb, io_wait, outb};
 use super::serial::read_byte;
 use crate::drivers::{kbd, serial};
@@ -30,9 +27,6 @@ const IRQ_COM1: u8 = 4;
 
 /// PS/2 keyboard data port.
 const PS2_DATA_PORT: u16 = 0x60;
-
-/// Timer tick counter.
-static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
 
 /// Initialize and remap the 8259 PIC to vectors 32-47.
 pub fn init_pic() {
@@ -94,40 +88,10 @@ pub fn send_eoi(irq: u8) {
     }
 }
 
-/// Unmask an IRQ line (0-15).
-pub fn unmask_irq(irq: u8) {
-    unsafe {
-        if irq < 8 {
-            let mask = inb(PIC1_DATA);
-            outb(PIC1_DATA, mask & !(1 << irq));
-        } else {
-            let mask = inb(PIC2_DATA);
-            outb(PIC2_DATA, mask & !(1 << (irq - 8)));
-            // Ensure cascade (IRQ2) is unmasked on master
-            let m = inb(PIC1_DATA);
-            outb(PIC1_DATA, m & !(1 << 2));
-        }
-    }
-}
-
-/// Mask an IRQ line (0-15).
-pub fn mask_irq(irq: u8) {
-    unsafe {
-        if irq < 8 {
-            let mask = inb(PIC1_DATA);
-            outb(PIC1_DATA, mask | (1 << irq));
-        } else {
-            let mask = inb(PIC2_DATA);
-            outb(PIC2_DATA, mask | (1 << (irq - 8)));
-        }
-    }
-}
-
 /// Called from the IDT dispatcher for vectors 32-47.
-pub fn irq_handler(irq: u8, _frame: &InterruptFrame) {
+pub fn irq_handler(irq: u8) {
     match irq {
         IRQ_TIMER => {
-            let _ = TIMER_TICKS.fetch_add(1, Ordering::Relaxed);
             // Signal the scheduler; the actual switch happens in check_resched
             // at the isr_common exit path, after the full InterruptFrame is on
             // the stack and the Rust handler has returned.
@@ -148,9 +112,4 @@ pub fn irq_handler(irq: u8, _frame: &InterruptFrame) {
     }
 
     send_eoi(irq);
-}
-
-/// Return the current timer tick count.
-pub fn timer_ticks() -> u64 {
-    TIMER_TICKS.load(Ordering::Relaxed)
 }

@@ -2,16 +2,18 @@
 
 use core::cmp::Ordering;
 
-use crate::builtins::{cmd_cd, cmd_clear, cmd_echo, cmd_exit, cmd_help, cmd_kill, cmd_pwd};
 use libsys::io::{
     CLR_BLUE, CLR_CYAN, CLR_GREEN, CLR_RED, CLR_RESET, LINE_MAX, print, print_bytes, print_error,
+    print_isize,
 };
-use libsys::path::{contains_byte, split_first};
+use libsys::path::{bytes_to_str, contains_byte, resolve_path, split_first};
 use libsys::syscall::{
-    NEG_EINTR, SIG_DFL, SIGINT, SigActionUser, sys_exit, sys_fork, sys_sigaction, sys_waitpid,
+    NEG_EINTR, SIG_DFL, SIGINT, SigActionUser, sys_exec, sys_exit, sys_fork, sys_sigaction,
+    sys_waitpid,
 };
 
-use crate::exec::EXEC_FAILURE_EXIT_CODE;
+use crate::builtins::{cmd_cd, cmd_clear, cmd_echo, cmd_exit, cmd_help, cmd_kill, cmd_pwd};
+use crate::exec::{EXEC_FAILURE_EXIT_CODE, build_argv};
 use crate::pipeline::{cmd_pipeline, run_pipeline_stage};
 use crate::redirect::{apply_redirects, has_redirects, parse_redirects};
 
@@ -114,10 +116,6 @@ fn dispatch_simple(input: &[u8], cwd: &mut [u8; 256], cwd_len: &mut usize) {
 
 /// Fork and exec an external command from `/bin/`.
 fn try_external(cmd: &[u8], args: &[u8], cwd: &[u8]) {
-    use crate::exec::build_argv;
-    use libsys::path::{bytes_to_str, resolve_path};
-    use libsys::syscall::{sys_exec, sys_waitpid};
-
     // Build path: if cmd contains '/', use as-is; otherwise try /bin/<cmd>.
     let (resolved, rlen) = if contains_byte(cmd, b'/') {
         resolve_path(cwd, cmd)
@@ -156,7 +154,7 @@ fn try_external(cmd: &[u8], args: &[u8], cwd: &[u8]) {
             print(": unknown command: ");
             print_bytes(cmd);
             print(" (exec: ");
-            libsys::io::print_isize(ret);
+            print_isize(ret);
             print(")\n");
             sys_exit(EXEC_FAILURE_EXIT_CODE);
         }

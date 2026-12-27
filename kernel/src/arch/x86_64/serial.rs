@@ -2,6 +2,8 @@
 //!
 //! Provides early debug output and, once interrupts are enabled, RX input.
 
+use core::hint::spin_loop;
+
 use super::io::{inb, outb};
 
 const COM1: u16 = 0x3F8;
@@ -57,7 +59,7 @@ pub fn init() {
 fn write_byte(byte: u8) {
     unsafe {
         while (inb(COM1 + REG_LSR) & LSR_THR_EMPTY) == 0 {
-            core::hint::spin_loop();
+            spin_loop();
         }
         outb(COM1 + REG_DATA, byte);
     }

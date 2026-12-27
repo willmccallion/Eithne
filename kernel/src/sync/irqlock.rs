@@ -5,6 +5,7 @@
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
+use core::hint::spin_loop;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -61,7 +62,7 @@ impl<T> IrqSpinlock<T> {
             .is_err()
         {
             while self.locked.load(Ordering::Relaxed) {
-                core::hint::spin_loop();
+                spin_loop();
             }
         }
         IrqSpinlockGuard {

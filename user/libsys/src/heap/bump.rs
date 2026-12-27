@@ -6,8 +6,10 @@
 //! allocate but never free.
 
 use core::alloc::Layout;
+use core::ptr;
 
 use super::Allocator;
+use crate::syscall::sys_sbrk;
 
 /// A bump allocator that grows the heap via `sbrk` and never reuses freed
 /// memory.
@@ -27,9 +29,9 @@ impl Allocator for BumpAllocator {
         let size = layout.size();
 
         // Get current break.
-        let current = crate::syscall::sys_sbrk(0) as usize;
+        let current = sys_sbrk(0) as usize;
         if current == 0 {
-            return core::ptr::null_mut();
+            return ptr::null_mut();
         }
 
         // Align upward.
@@ -38,9 +40,9 @@ impl Allocator for BumpAllocator {
         let total = padding + size;
 
         // Extend the break.
-        let base = crate::syscall::sys_sbrk(total as isize);
+        let base = sys_sbrk(total as isize);
         if base.is_null() {
-            return core::ptr::null_mut();
+            return ptr::null_mut();
         }
 
         (base as usize + padding) as *mut u8

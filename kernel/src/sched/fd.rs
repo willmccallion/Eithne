@@ -2,9 +2,11 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::fs::traits::FileHandle;
-use crate::ipc::pipe::{PipeEnd, PipeHandle};
 use abi::Errno;
+
+use crate::fs::traits::FileHandle;
+use crate::fs::vfs;
+use crate::ipc::pipe::{PipeEnd, PipeHandle, pipe_clone};
 
 const MAX_FDS: usize = 256;
 
@@ -144,14 +146,14 @@ impl FdTable {
             cloned.push(match slot {
                 Some(entry) => match &entry.kind {
                     FdKind::Pipe(handle) => {
-                        crate::ipc::pipe::pipe_clone(handle);
+                        pipe_clone(handle);
                         Some(FdEntry {
                             kind: FdKind::Pipe(*handle),
                             cloexec: entry.cloexec,
                         })
                     }
                     FdKind::Vfs(handle) => {
-                        match crate::fs::vfs::dup(*handle) {
+                        match vfs::dup(*handle) {
                             Ok(new_handle) => Some(FdEntry {
                                 kind: FdKind::Vfs(new_handle),
                                 cloexec: entry.cloexec,

@@ -2,9 +2,13 @@
 //!
 //! Manages the 8259 PIC for hardware interrupt routing.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use super::idt::InterruptFrame;
 use super::io::{inb, io_wait, outb};
-use core::sync::atomic::{AtomicU64, Ordering};
+use super::serial::read_byte;
+use crate::drivers::{kbd, serial};
+use crate::{println, sched};
 
 const PIC1_CMD: u16 = 0x20;
 const PIC1_DATA: u16 = 0x21;
@@ -32,7 +36,7 @@ static TIMER_TICKS: AtomicU64 = AtomicU64::new(0);
 
 /// Initialize and remap the 8259 PIC to vectors 32-47.
 pub fn init_pic() {
-    crate::println!(
+    println!(
         "[pic] remapping to vectors {}-{}",
         PIC1_OFFSET,
         PIC2_OFFSET + 7
@@ -74,11 +78,9 @@ pub fn init_pic() {
         io_wait();
     }
 
-    crate::println!(
+    println!(
         "[pic] IRQ{} (timer), IRQ{} (kbd), IRQ{} (COM1) unmasked",
-        IRQ_TIMER,
-        IRQ_KEYBOARD,
-        IRQ_COM1
+        IRQ_TIMER, IRQ_KEYBOARD, IRQ_COM1
     );
 }
 
@@ -129,25 +131,25 @@ pub fn irq_handler(irq: u8, _frame: &InterruptFrame) {
             // Signal the scheduler; the actual switch happens in check_resched
             // at the isr_common exit path, after the full InterruptFrame is on
             // the stack and the Rust handler has returned.
-            crate::sched::timer_tick();
+            sched::timer_tick();
         }
         IRQ_KEYBOARD => {
             let scancode = unsafe { inb(PS2_DATA_PORT) };
-            crate::drivers::kbd::handle_scancode(scancode);
+            kbd::handle_scancode(scancode);
         }
         IRQ_COM1 => {
             // Drain the COM1 FIFO into the serial input buffer.
-            while let Some(byte) = super::serial::read_byte() {
-                crate::drivers::serial::push_byte(byte);
+            while let Some(byte) = read_byte() {
+                serial::push_byte(byte);
             }
             // Wake the blocked serial reader if one is waiting.
-            let tid = crate::drivers::serial::SERIAL_READER_TID.swap(0, Ordering::AcqRel);
+            let tid = serial::SERIAL_READER_TID.swap(0, Ordering::AcqRel);
             if tid != 0 {
-                crate::sched::wake_serial_reader(tid);
+                sched::wake_serial_reader(tid);
             }
         }
         _ => {
-            crate::println!("[irq] unhandled IRQ {}", irq);
+            println!("[irq] unhandled IRQ {}", irq);
         }
     }
 

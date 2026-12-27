@@ -7,6 +7,7 @@
 
 use core::arch::asm;
 use core::mem::MaybeUninit;
+use core::ptr;
 
 use abi::{DirEntry, Errno, OpenFlags, Stat, Syscall, decode_result};
 
@@ -233,7 +234,7 @@ pub fn sys_chdir(path: &str) -> isize {
 pub fn sys_sbrk(increment: isize) -> *mut u8 {
     let current = unsafe { syscall1(Syscall::Brk, 0) };
     if current < 0 {
-        return core::ptr::null_mut();
+        return ptr::null_mut();
     }
     let current = current as usize;
     if increment == 0 {
@@ -246,7 +247,7 @@ pub fn sys_sbrk(increment: isize) -> *mut u8 {
     };
     let result = unsafe { syscall1(Syscall::Brk, new_brk) };
     if result < 0 {
-        core::ptr::null_mut()
+        ptr::null_mut()
     } else {
         current as *mut u8 // return OLD break (start of newly allocated region)
     }

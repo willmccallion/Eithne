@@ -3,10 +3,13 @@
 //! Maps interrupt vectors (0-255) to handler functions.
 //! Vectors 0-31 are CPU exceptions, 32-47 are PIC IRQs.
 
-use core::arch::global_asm;
+use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 
 use super::gdt;
+use super::interrupts::irq_handler;
+use crate::println;
+use crate::sched::check_resched;
 
 const IDT_ENTRIES: usize = 256;
 
@@ -193,7 +196,7 @@ global_asm!(
     "mov rsp, rax",
     "jmp sched_iretq_exit",
     dispatch       = sym interrupt_dispatch,
-    check_resched  = sym crate::sched::check_resched,
+    check_resched  = sym check_resched,
 );
 
 // Exception stubs (vectors 0-31)
@@ -390,7 +393,7 @@ struct IdtPointer {
 }
 
 pub fn init() {
-    crate::println!("[idt] initializing ({} entries)", IDT_ENTRIES);
+    println!("[idt] initializing ({} entries)", IDT_ENTRIES);
 
     let entries = unsafe { &mut *IDT_STORAGE.entries.get() };
     let stubs = isr_stub_table();
@@ -419,15 +422,15 @@ pub fn init() {
     }
 
     let idtr = IdtPointer {
-        limit: (IDT_ENTRIES * core::mem::size_of::<IdtEntry>() - 1) as u16,
+        limit: (IDT_ENTRIES * size_of::<IdtEntry>() - 1) as u16,
         base: entries.as_ptr() as u64,
     };
 
     unsafe {
-        core::arch::asm!("lidt [{}]", in(reg) &idtr, options(nostack));
+        asm!("lidt [{}]", in(reg) &idtr, options(nostack));
     }
 
-    crate::println!("[idt] loaded at {:#x}", entries.as_ptr() as u64);
+    println!("[idt] loaded at {:#x}", entries.as_ptr() as u64);
 }
 
 #[unsafe(no_mangle)]
@@ -441,10 +444,10 @@ extern "C" fn interrupt_dispatch(frame: &InterruptFrame) {
         v if v == Debug as u8 => exception_halt("Debug (#DB)", frame),
         v if v == Nmi as u8 => exception_halt("NMI", frame),
         v if v == Breakpoint as u8 => {
-            crate::println!("[int] breakpoint at RIP={:#x}", frame.rip);
+            println!("[int] breakpoint at RIP={:#x}", frame.rip);
         }
         v if v == Overflow as u8 => {
-            crate::println!("[int] overflow at RIP={:#x}", frame.rip);
+            println!("[int] overflow at RIP={:#x}", frame.rip);
         }
         v if v == BoundRange as u8 => exception_halt("Bound Range (#BR)", frame),
         v if v == InvalidOpcode as u8 => exception_halt("Invalid Opcode (#UD)", frame),
@@ -470,11 +473,11 @@ extern "C" fn interrupt_dispatch(frame: &InterruptFrame) {
 
         // PIC IRQs
         IRQ_BASE..=IRQ_END => {
-            super::interrupts::irq_handler(v - IRQ_BASE, frame);
+            irq_handler(v - IRQ_BASE, frame);
         }
 
         _ => {
-            crate::println!("[int] unhandled vector {}", frame.vector);
+            println!("[int] unhandled vector {}", frame.vector);
         }
     }
 }
@@ -491,43 +494,40 @@ fn panic_dump(name: &str, frame: &InterruptFrame) -> ! {
     let cr2: u64;
     let cr3: u64;
     unsafe {
-        core::arch::asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack));
-        core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
+        asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack));
+        asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
     }
 
-    crate::println!();
-    crate::println!("========================================");
-    crate::println!("  KERNEL PANIC: {}", name);
-    crate::println!("========================================");
-    crate::println!(
+    println!();
+    println!("========================================");
+    println!("  KERNEL PANIC: {}", name);
+    println!("========================================");
+    println!(
         "  vector={:#x}  error_code={:#x}",
-        frame.vector,
-        frame.error_code
+        frame.vector, frame.error_code
     );
-    crate::println!();
-    crate::println!("  RIP={:#018x}  RSP={:#018x}", frame.rip, frame.rsp);
-    crate::println!(
+    println!();
+    println!("  RIP={:#018x}  RSP={:#018x}", frame.rip, frame.rsp);
+    println!(
         "  CS={:#06x}  SS={:#06x}  RFLAGS={:#018x}",
-        frame.cs,
-        frame.ss,
-        frame.rflags
+        frame.cs, frame.ss, frame.rflags
     );
-    crate::println!("  CR2={:#018x}  CR3={:#018x}", cr2, cr3);
-    crate::println!();
-    crate::println!("  RAX={:#018x}  RBX={:#018x}", frame.rax, frame.rbx);
-    crate::println!("  RCX={:#018x}  RDX={:#018x}", frame.rcx, frame.rdx);
-    crate::println!("  RSI={:#018x}  RDI={:#018x}", frame.rsi, frame.rdi);
-    crate::println!("  RBP={:#018x}  R8 ={:#018x}", frame.rbp, frame.r8);
-    crate::println!("  R9 ={:#018x}  R10={:#018x}", frame.r9, frame.r10);
-    crate::println!("  R11={:#018x}  R12={:#018x}", frame.r11, frame.r12);
-    crate::println!("  R13={:#018x}  R14={:#018x}", frame.r13, frame.r14);
-    crate::println!("  R15={:#018x}", frame.r15);
+    println!("  CR2={:#018x}  CR3={:#018x}", cr2, cr3);
+    println!();
+    println!("  RAX={:#018x}  RBX={:#018x}", frame.rax, frame.rbx);
+    println!("  RCX={:#018x}  RDX={:#018x}", frame.rcx, frame.rdx);
+    println!("  RSI={:#018x}  RDI={:#018x}", frame.rsi, frame.rdi);
+    println!("  RBP={:#018x}  R8 ={:#018x}", frame.rbp, frame.r8);
+    println!("  R9 ={:#018x}  R10={:#018x}", frame.r9, frame.r10);
+    println!("  R11={:#018x}  R12={:#018x}", frame.r11, frame.r12);
+    println!("  R13={:#018x}  R14={:#018x}", frame.r13, frame.r14);
+    println!("  R15={:#018x}", frame.r15);
 
     // Decode page-fault error code bits.
     if frame.vector == Vector::PageFault as u64 {
         let e = frame.error_code;
-        crate::println!();
-        crate::println!(
+        println!();
+        println!(
             "  #PF flags: P={} W={} U={} RSVD={} I/D={}",
             e & 1,
             (e >> 1) & 1,
@@ -537,11 +537,11 @@ fn panic_dump(name: &str, frame: &InterruptFrame) -> ! {
         );
     }
 
-    crate::println!();
-    crate::println!("  --- system halted ---");
-    crate::println!();
+    println!();
+    println!("  --- system halted ---");
+    println!();
 
     loop {
-        unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
+        unsafe { asm!("cli; hlt", options(nomem, nostack)) };
     }
 }

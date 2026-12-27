@@ -18,8 +18,11 @@ mod sync;
 mod syscall;
 
 use core::ptr::NonNull;
+use core::slice;
 
 use abi::OpenFlags;
+use mm::layout::KERNEL_VIRT_BASE;
+use uefi::CStr16;
 use uefi::boot::{self, MemoryType};
 use uefi::prelude::*;
 use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
@@ -146,7 +149,7 @@ fn load_esp_binaries() -> EspBinaries {
 
     const NONE: Option<EspBinary> = None;
 
-    let binaries: &[(&uefi::CStr16, &str)] = &[
+    let binaries: &[(&CStr16, &str)] = &[
         (cstr16!(r"\EFI\eithne\init"), "/bin/shell"),
         (cstr16!(r"\EFI\eithne\bin\cat"), "/bin/cat"),
         (cstr16!(r"\EFI\eithne\bin\ls"), "/bin/ls"),
@@ -186,7 +189,7 @@ fn load_esp_binaries() -> EspBinaries {
 
         let buf_ptr = boot::allocate_pool(MemoryType::LOADER_DATA, file_size)
             .expect("[esp] failed to allocate pool");
-        let buf_slice = unsafe { core::slice::from_raw_parts_mut(buf_ptr.as_ptr(), file_size) };
+        let buf_slice = unsafe { slice::from_raw_parts_mut(buf_ptr.as_ptr(), file_size) };
         let bytes_read = file.read(buf_slice).expect("[esp] failed to read file");
 
         println!("[esp] loaded {} ({} bytes)", vfs_path, bytes_read);
@@ -229,7 +232,7 @@ fn kernel_main(
     }
     max_phys = max_phys.max(drivers::pci::max_bar_address());
     arch::init_higher_half(max_phys);
-    mm::set_higher_half_offset(crate::mm::layout::KERNEL_VIRT_BASE);
+    mm::set_higher_half_offset(KERNEL_VIRT_BASE);
 
     // 3.5. Snapshot boot page table before any user processes.
     arch::save_boot_mappings();
@@ -280,7 +283,7 @@ fn kernel_main(
     if let Some(ref bin) = esp_bins.entries[0] {
         let phys_addr = bin.ptr.as_ptr() as u64;
         let virt_ptr = mm::addr::phys_to_virt(mm::addr::PhysAddr::new(phys_addr));
-        let elf_data = unsafe { core::slice::from_raw_parts(virt_ptr.as_ptr::<u8>(), bin.len) };
+        let elf_data = unsafe { slice::from_raw_parts(virt_ptr.as_ptr::<u8>(), bin.len) };
         let _ = sched::spawn_user_from_elf(elf_data);
     }
 
@@ -307,7 +310,7 @@ fn store_esp_binaries_in_vfs(bins: &EspBinaries) {
 
         let phys_addr = bin.ptr.as_ptr() as u64;
         let virt_ptr = mm::addr::phys_to_virt(mm::addr::PhysAddr::new(phys_addr));
-        let elf_data = unsafe { core::slice::from_raw_parts(virt_ptr.as_ptr::<u8>(), bin.len) };
+        let elf_data = unsafe { slice::from_raw_parts(virt_ptr.as_ptr::<u8>(), bin.len) };
 
         let handle = match fs::vfs::open(
             bin.vfs_path,

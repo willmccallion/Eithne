@@ -6,6 +6,10 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use super::serial;
+use crate::ipc::signal::SIGINT;
+use crate::sched::{self, TaskId};
+
 /// Shift key state — set on make, cleared on break.
 static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
 
@@ -122,24 +126,21 @@ pub fn handle_scancode(scancode: u8) {
 
     // Ctrl+C: send SIGINT to the task currently reading from stdin.
     if CTRL_HELD.load(Ordering::Relaxed) && scancode == KEY_C {
-        let tid = crate::drivers::serial::SERIAL_READER_TID.load(Ordering::Acquire);
+        let tid = serial::SERIAL_READER_TID.load(Ordering::Acquire);
         if tid != 0 {
-            let _ = crate::sched::send_signal_to(
-                crate::sched::traits::TaskId(tid),
-                crate::ipc::signal::SIGINT,
-            );
+            let _ = sched::send_signal_to(TaskId(tid), SIGINT);
         }
         return;
     }
 
     let ascii = map[idx];
     if ascii != 0 {
-        crate::drivers::serial::push_byte(ascii);
+        serial::push_byte(ascii);
 
         // Wake the blocked serial reader if one is waiting.
-        let tid = crate::drivers::serial::SERIAL_READER_TID.swap(0, Ordering::AcqRel);
+        let tid = serial::SERIAL_READER_TID.swap(0, Ordering::AcqRel);
         if tid != 0 {
-            crate::sched::wake_serial_reader(tid);
+            sched::wake_serial_reader(tid);
         }
     }
 }

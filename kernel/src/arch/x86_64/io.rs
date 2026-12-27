@@ -1,10 +1,12 @@
 //! x86_64 port-mapped I/O helpers.
 
+use core::arch::asm;
+
 /// Write a byte to an I/O port.
 #[inline]
 pub unsafe fn outb(port: u16, val: u8) {
     unsafe {
-        core::arch::asm!(
+        asm!(
             "out dx, al",
             in("dx") port,
             in("al") val,
@@ -18,7 +20,7 @@ pub unsafe fn outb(port: u16, val: u8) {
 pub unsafe fn inb(port: u16) -> u8 {
     let val: u8;
     unsafe {
-        core::arch::asm!(
+        asm!(
             "in al, dx",
             in("dx") port,
             out("al") val,
@@ -32,7 +34,7 @@ pub unsafe fn inb(port: u16) -> u8 {
 #[inline]
 pub unsafe fn outw(port: u16, val: u16) {
     unsafe {
-        core::arch::asm!(
+        asm!(
             "out dx, ax",
             in("dx") port,
             in("ax") val,
@@ -46,7 +48,7 @@ pub unsafe fn outw(port: u16, val: u16) {
 pub unsafe fn inw(port: u16) -> u16 {
     let val: u16;
     unsafe {
-        core::arch::asm!(
+        asm!(
             "in ax, dx",
             in("dx") port,
             out("ax") val,
@@ -60,7 +62,7 @@ pub unsafe fn inw(port: u16) -> u16 {
 #[inline]
 pub unsafe fn outl(port: u16, val: u32) {
     unsafe {
-        core::arch::asm!(
+        asm!(
             "out dx, eax",
             in("dx") port,
             in("eax") val,
@@ -74,7 +76,7 @@ pub unsafe fn outl(port: u16, val: u32) {
 pub unsafe fn inl(port: u16) -> u32 {
     let val: u32;
     unsafe {
-        core::arch::asm!(
+        asm!(
             "in eax, dx",
             in("dx") port,
             out("eax") val,

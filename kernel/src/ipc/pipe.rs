@@ -8,9 +8,11 @@ extern crate alloc;
 
 use alloc::collections::BTreeMap;
 
-use crate::sched;
-use crate::sync::{IrqSpinlock, Once};
 use abi::Errno;
+
+use super::signal::SIGPIPE;
+use crate::sync::{IrqSpinlock, Once};
+use crate::{println, sched};
 
 /// Unique identifier for a pipe instance in the global table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -102,7 +104,7 @@ pub fn init() {
             next_id: 1,
         })
     });
-    crate::println!("[pipe] pipe subsystem initialized");
+    println!("[pipe] pipe subsystem initialized");
 }
 
 /// Create a new pipe, returning (read_handle, write_handle).
@@ -192,7 +194,7 @@ pub fn pipe_write(id: PipeId, buf: &[u8]) -> Result<usize, Errno> {
             // No readers — broken pipe. Send SIGPIPE to the writer.
             if pipe.readers == 0 {
                 if let Some(my_tid) = sched::current_task_id() {
-                    let _ = sched::send_signal_to(my_tid, crate::ipc::signal::SIGPIPE);
+                    let _ = sched::send_signal_to(my_tid, SIGPIPE);
                 }
                 return Err(Errno::BrokenPipe);
             }

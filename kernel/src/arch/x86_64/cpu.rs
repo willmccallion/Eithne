@@ -2,6 +2,8 @@
 //!
 //! CPUID queries, MSR access, and CPU feature flags.
 
+use core::arch::asm;
+
 // TODO: CPUID wrapper
 // TODO: MSR read/write
 // TODO: Feature detection (SSE, AVX, XSAVE, etc.)
@@ -15,6 +17,6 @@
 #[inline]
 pub fn halt_once() {
     unsafe {
-        core::arch::asm!("hlt", options(nomem, nostack, preserves_flags));
+        asm!("hlt", options(nomem, nostack, preserves_flags));
     }
 }

@@ -1,13 +1,21 @@
-use alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
-
 use core::sync::atomic::Ordering;
+use core::{ptr, slice};
 
 use abi::{DirEntry, Errno, FileType, OpenFlags, Stat, Syscall, SyscallResult, WaitStatus};
 
-use crate::mm::traits::PageMapper;
+use crate::drivers::fb::console::fb_write_str;
+use crate::drivers::serial;
+use crate::fs::vfs;
+use crate::ipc::pipe;
+use crate::ipc::signal::{NSIG, SIG_DFL, SIG_IGN, SIGKILL, SigAction, SigActionUser, SignalState};
+use crate::mm::addr::{PAGE_SIZE, VirtAddr};
+use crate::mm::frame::dealloc_frame;
+use crate::mm::traits::{PageFlags, PageMapper};
+use crate::sched::TaskId;
 use crate::sched::fd::FdKind;
+use crate::{arch, sched};
 
 /// Kernel virtual address boundary — pointers at or above this are kernel space.
 const KERNEL_SPACE_START: usize = 0xFFFF_8000_0000_0000;
@@ -89,8 +97,7 @@ fn copy_and_resolve_path(ptr: usize) -> Result<String, Errno> {
         return Ok(raw);
     }
     // Resolve relative path against CWD.
-    let cwd =
-        crate::sched::with_current_task(|task| task.cwd.clone().ok_or(Errno::InvalidArgument))?;
+    let cwd = sched::with_current_task(|task| task.cwd.clone().ok_or(Errno::InvalidArgument))?;
     let mut parts: Vec<&str> = cwd.split('/').filter(|s| !s.is_empty()).collect();
     for component in raw.split('/') {
         match component {
@@ -113,20 +120,20 @@ fn copy_and_resolve_path(ptr: usize) -> Result<String, Errno> {
 
 /// Default stdin: blocking read from the serial console.
 fn default_stdin_read(ptr: *mut u8, len: usize) -> SyscallResult {
-    let buf = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
+    let buf = unsafe { slice::from_raw_parts_mut(ptr, len) };
 
     loop {
-        let n = crate::drivers::serial::read(buf, len);
+        let n = serial::read(buf, len);
         if n > 0 {
             return Ok(n);
         }
-        let my_tid = crate::sched::current_task_id().unwrap_or(crate::sched::TaskId(0));
-        crate::drivers::serial::SERIAL_READER_TID.store(my_tid.0, Ordering::Release);
-        crate::sched::block_current_if_interruptible(|| {
-            if crate::drivers::serial::is_empty() {
+        let my_tid = sched::current_task_id().unwrap_or(TaskId(0));
+        serial::SERIAL_READER_TID.store(my_tid.0, Ordering::Release);
+        sched::block_current_if_interruptible(|| {
+            if serial::is_empty() {
                 true
             } else {
-                crate::drivers::serial::SERIAL_READER_TID.store(0, Ordering::Release);
+                serial::SERIAL_READER_TID.store(0, Ordering::Release);
                 false
             }
         })?;
@@ -136,17 +143,17 @@ fn default_stdin_read(ptr: *mut u8, len: usize) -> SyscallResult {
 /// Default stdout/stderr: write to serial + framebuffer console.
 #[allow(clippy::unnecessary_wraps)]
 fn default_console_write(ptr: *const u8, len: usize) -> SyscallResult {
-    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-    if let Ok(s) = core::str::from_utf8(bytes) {
-        crate::arch::write_serial(s);
-        crate::drivers::fb::console::fb_write_str(s);
+    let bytes = unsafe { slice::from_raw_parts(ptr, len) };
+    if let Ok(s) = str::from_utf8(bytes) {
+        arch::write_serial(s);
+        fb_write_str(s);
     } else {
         for &b in bytes {
             if b.is_ascii() && !b.is_ascii_control() {
                 let buf = [b];
-                let s = core::str::from_utf8(&buf).unwrap_or("?");
-                crate::arch::write_serial(s);
-                crate::drivers::fb::console::fb_write_str(s);
+                let s = str::from_utf8(&buf).unwrap_or("?");
+                arch::write_serial(s);
+                fb_write_str(s);
             }
         }
     }
@@ -166,16 +173,16 @@ fn sys_read(args: &[usize; 6]) -> SyscallResult {
     validate_user_ptr(ptr as usize)?;
 
     // Check the fd table — pipes and VFS fds override default stdio.
-    let kind = crate::sched::with_current_fd_table(|fdt| fdt.get_kind(fd))?;
+    let kind = sched::with_current_fd_table(|fdt| fdt.get_kind(fd))?;
 
     match kind {
         Some(FdKind::Pipe(h)) => {
-            let buf = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
-            crate::ipc::pipe::pipe_read(h.pipe_id, buf)
+            let buf = unsafe { slice::from_raw_parts_mut(ptr, len) };
+            pipe::pipe_read(h.pipe_id, buf)
         }
         Some(FdKind::Vfs(h)) => {
-            let buf = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
-            let n = crate::fs::vfs::read(h, buf)?;
+            let buf = unsafe { slice::from_raw_parts_mut(ptr, len) };
+            let n = vfs::read(h, buf)?;
             Ok(n)
         }
         None => {
@@ -202,16 +209,16 @@ fn sys_write(args: &[usize; 6]) -> SyscallResult {
 
     validate_user_ptr(ptr as usize)?;
 
-    let kind = crate::sched::with_current_fd_table(|fdt| fdt.get_kind(fd))?;
+    let kind = sched::with_current_fd_table(|fdt| fdt.get_kind(fd))?;
 
     match kind {
         Some(FdKind::Pipe(h)) => {
-            let buf = unsafe { core::slice::from_raw_parts(ptr, len) };
-            crate::ipc::pipe::pipe_write(h.pipe_id, buf)
+            let buf = unsafe { slice::from_raw_parts(ptr, len) };
+            pipe::pipe_write(h.pipe_id, buf)
         }
         Some(FdKind::Vfs(h)) => {
-            let buf = unsafe { core::slice::from_raw_parts(ptr, len) };
-            let n = crate::fs::vfs::write(h, buf)?;
+            let buf = unsafe { slice::from_raw_parts(ptr, len) };
+            let n = vfs::write(h, buf)?;
             Ok(n)
         }
         None => {
@@ -231,8 +238,8 @@ fn sys_open(args: &[usize; 6]) -> SyscallResult {
     let path = copy_and_resolve_path(args[0])?;
     let flags = OpenFlags::from_bits(args[1] as u32);
 
-    let handle = crate::fs::vfs::open(&path, flags)?;
-    let fd = crate::sched::with_current_fd_table(|fdt| fdt.alloc_fd(handle))?;
+    let handle = vfs::open(&path, flags)?;
+    let fd = sched::with_current_fd_table(|fdt| fdt.alloc_fd(handle))?;
     Ok(fd)
 }
 
@@ -241,22 +248,22 @@ fn sys_close(args: &[usize; 6]) -> SyscallResult {
     let fd = args[0];
 
     // Check if this is a default stdio slot (None in the table).
-    let kind = crate::sched::with_current_fd_table(|fdt| fdt.get_kind(fd));
+    let kind = sched::with_current_fd_table(|fdt| fdt.get_kind(fd));
     match kind {
         Ok(None) | Err(_) => return Ok(0), // closing default stdio or already closed
         Ok(Some(_)) => {}                  // has a real entry — close it below
     }
 
     // Extract the entry from the table (under scheduler lock).
-    let kind = crate::sched::with_current_fd_table(|fdt| fdt.close(fd))?;
+    let kind = sched::with_current_fd_table(|fdt| fdt.close(fd))?;
 
     // Close the underlying resource outside the scheduler lock.
     match kind {
         FdKind::Vfs(h) => {
-            crate::fs::vfs::close(h)?;
+            vfs::close(h)?;
         }
         FdKind::Pipe(h) => {
-            crate::ipc::pipe::pipe_close(h);
+            pipe::pipe_close(h);
         }
     }
     Ok(0)
@@ -267,18 +274,17 @@ fn sys_pipe(args: &[usize; 6]) -> SyscallResult {
     let fds_ptr = args[0];
     validate_user_ptr(fds_ptr)?;
 
-    let (read_handle, write_handle) = crate::ipc::pipe::pipe_create().ok_or(Errno::NoMemory)?;
+    let (read_handle, write_handle) = pipe::pipe_create().ok_or(Errno::NoMemory)?;
 
-    let read_fd = crate::sched::with_current_fd_table(|fdt| fdt.alloc_fd_pipe(read_handle))?;
+    let read_fd = sched::with_current_fd_table(|fdt| fdt.alloc_fd_pipe(read_handle))?;
 
-    let write_fd = match crate::sched::with_current_fd_table(|fdt| fdt.alloc_fd_pipe(write_handle))
-    {
+    let write_fd = match sched::with_current_fd_table(|fdt| fdt.alloc_fd_pipe(write_handle)) {
         Ok(fd) => fd,
         Err(e) => {
             // Rollback: close the read fd and both pipe ends.
-            let _ = crate::sched::with_current_fd_table(|fdt| fdt.close(read_fd));
-            crate::ipc::pipe::pipe_close(read_handle);
-            crate::ipc::pipe::pipe_close(write_handle);
+            let _ = sched::with_current_fd_table(|fdt| fdt.close(read_fd));
+            pipe::pipe_close(read_handle);
+            pipe::pipe_close(write_handle);
             return Err(e);
         }
     };
@@ -304,31 +310,31 @@ fn sys_dup2(args: &[usize; 6]) -> SyscallResult {
     if old_fd == new_fd {
         // POSIX: if old_fd == new_fd and old_fd is valid, just return it.
         // Validate that old_fd is open.
-        let _ = crate::sched::with_current_fd_table(|fdt| fdt.get_kind(old_fd))?;
+        let _ = sched::with_current_fd_table(|fdt| fdt.get_kind(old_fd))?;
         return Ok(new_fd);
     }
 
     // Duplicate the underlying resource: VFS handles need a real dup
     // (new open file entry), pipes just need a refcount bump.
     // This must happen outside the scheduler lock for VFS (acquires VFS lock).
-    let source_kind = crate::sched::with_current_fd_table(|fdt| {
+    let source_kind = sched::with_current_fd_table(|fdt| {
         let kind = fdt.get_kind(old_fd)?;
         kind.ok_or(Errno::InvalidArgument)
     })?;
 
     let new_kind = match source_kind {
         FdKind::Vfs(h) => {
-            let new_h = crate::fs::vfs::dup(h).map_err(|_| Errno::Io)?;
+            let new_h = vfs::dup(h).map_err(|_| Errno::Io)?;
             FdKind::Vfs(new_h)
         }
         FdKind::Pipe(h) => {
-            crate::ipc::pipe::pipe_clone(&h);
+            pipe::pipe_clone(&h);
             FdKind::Pipe(h)
         }
     };
 
     // Under the scheduler lock: place the new entry at new_fd.
-    let evicted = crate::sched::with_current_fd_table(|fdt| {
+    let evicted = sched::with_current_fd_table(|fdt| {
         let old = fdt.set_fd(new_fd, new_kind);
         Ok(old)
     })?;
@@ -337,10 +343,10 @@ fn sys_dup2(args: &[usize; 6]) -> SyscallResult {
     if let Some(kind) = evicted {
         match kind {
             FdKind::Vfs(h) => {
-                let _ = crate::fs::vfs::close(h);
+                let _ = vfs::close(h);
             }
             FdKind::Pipe(h) => {
-                crate::ipc::pipe::pipe_close(h);
+                pipe::pipe_close(h);
             }
         }
     }
@@ -355,7 +361,7 @@ fn sys_stat(args: &[usize; 6]) -> SyscallResult {
 
     validate_user_ptr(statbuf)?;
 
-    let stat = crate::fs::vfs::stat(&path)?;
+    let stat = vfs::stat(&path)?;
 
     let dst = statbuf as *mut Stat;
     unsafe {
@@ -368,14 +374,14 @@ fn sys_stat(args: &[usize; 6]) -> SyscallResult {
 /// `sys_mkdir(path_ptr, mode) -> 0`
 fn sys_mkdir(args: &[usize; 6]) -> SyscallResult {
     let path = copy_and_resolve_path(args[0])?;
-    crate::fs::vfs::mkdir(&path)?;
+    vfs::mkdir(&path)?;
     Ok(0)
 }
 
 /// `sys_unlink(path_ptr) -> 0`
 fn sys_unlink(args: &[usize; 6]) -> SyscallResult {
     let path = copy_and_resolve_path(args[0])?;
-    crate::fs::vfs::unlink(&path)?;
+    vfs::unlink(&path)?;
     Ok(0)
 }
 
@@ -387,7 +393,7 @@ fn sys_readdir(args: &[usize; 6]) -> SyscallResult {
 
     validate_user_ptr(buf_ptr)?;
 
-    let entries = crate::fs::vfs::readdir(&path)?;
+    let entries = vfs::readdir(&path)?;
     let count = entries.len().min(buf_len / size_of::<DirEntry>());
 
     let dst = buf_ptr as *mut DirEntry;
@@ -403,18 +409,18 @@ fn sys_readdir(args: &[usize; 6]) -> SyscallResult {
 /// `sys_exit(code)`
 fn sys_exit(args: &[usize; 6]) -> SyscallResult {
     let status = WaitStatus::Exited(args[0] as u8);
-    crate::sched::exit_current(status.to_raw());
+    sched::exit_current(status.to_raw());
 }
 
 /// `sys_getpid() -> pid`
 fn sys_getpid() -> SyscallResult {
-    let tid = crate::sched::current_task_id().ok_or(Errno::Io)?;
+    let tid = sched::current_task_id().ok_or(Errno::Io)?;
     Ok(tid.0 as usize)
 }
 
 /// `sys_getppid() -> parent pid`
 fn sys_getppid() -> SyscallResult {
-    crate::sched::with_current_task(|task| Ok(task.parent.map_or(0, |p| p.0 as usize)))
+    sched::with_current_task(|task| Ok(task.parent.map_or(0, |p| p.0 as usize)))
 }
 
 /// `sys_getcwd(buf_ptr, buf_len) -> bytes_written (including NUL)`
@@ -424,8 +430,7 @@ fn sys_getcwd(args: &[usize; 6]) -> SyscallResult {
 
     validate_user_ptr(buf_ptr)?;
 
-    let cwd =
-        crate::sched::with_current_task(|task| task.cwd.clone().ok_or(Errno::InvalidArgument))?;
+    let cwd = sched::with_current_task(|task| task.cwd.clone().ok_or(Errno::InvalidArgument))?;
 
     let cwd_bytes = cwd.as_bytes();
     let needed = cwd_bytes.len() + 1; // +1 for NUL
@@ -436,7 +441,7 @@ fn sys_getcwd(args: &[usize; 6]) -> SyscallResult {
 
     let dst = buf_ptr as *mut u8;
     unsafe {
-        core::ptr::copy_nonoverlapping(cwd_bytes.as_ptr(), dst, cwd_bytes.len());
+        ptr::copy_nonoverlapping(cwd_bytes.as_ptr(), dst, cwd_bytes.len());
         *dst.add(cwd_bytes.len()) = 0; // NUL terminator
     }
 
@@ -448,12 +453,12 @@ fn sys_chdir(args: &[usize; 6]) -> SyscallResult {
     let path = copy_and_resolve_path(args[0])?;
 
     // Verify the path is a directory.
-    let stat = crate::fs::vfs::stat(&path)?;
+    let stat = vfs::stat(&path)?;
     if stat.file_type != FileType::Directory {
         return Err(Errno::NotADirectory);
     }
 
-    crate::sched::with_current_task(|task| {
+    sched::with_current_task(|task| {
         task.cwd = Some(path);
         Ok(0)
     })
@@ -476,7 +481,7 @@ fn sys_wait4(args: &[usize; 6]) -> SyscallResult {
         raw_pid as u64
     };
 
-    let (pid, status) = crate::sched::wait_for_child(child_pid)?;
+    let (pid, status) = sched::wait_for_child(child_pid)?;
 
     // Write wait status to user space if pointer is non-null.
     if status_ptr != 0 {
@@ -495,12 +500,12 @@ fn sys_kill(args: &[usize; 6]) -> SyscallResult {
     let pid = args[0] as u64;
     let sig = args[1] as u8;
 
-    if sig == 0 || (sig as usize) >= crate::ipc::signal::NSIG {
+    if sig == 0 || (sig as usize) >= NSIG {
         return Err(Errno::InvalidArgument);
     }
 
-    let tid = crate::sched::traits::TaskId(pid);
-    if crate::sched::send_signal_to(tid, sig) {
+    let tid = TaskId(pid);
+    if sched::send_signal_to(tid, sig) {
         Ok(0)
     } else {
         Err(Errno::NotFound)
@@ -509,8 +514,6 @@ fn sys_kill(args: &[usize; 6]) -> SyscallResult {
 
 /// `sys_sigaction(sig, new_act_ptr, old_act_ptr) -> 0`
 fn sys_sigaction(args: &[usize; 6]) -> SyscallResult {
-    use crate::ipc::signal::{NSIG, SIG_DFL, SIG_IGN, SIGKILL, SigAction, SigActionUser};
-
     let sig = args[0] as u8;
     let new_ptr = args[1];
     let old_ptr = args[2];
@@ -538,7 +541,7 @@ fn sys_sigaction(args: &[usize; 6]) -> SyscallResult {
     };
 
     // Under scheduler lock: swap action.
-    let old_action = crate::sched::with_current_task(|task| {
+    let old_action = sched::with_current_task(|task| {
         let sig_state = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
 
         let old = sig_state.actions[sig as usize];
@@ -577,8 +580,6 @@ const SIG_UNBLOCK: usize = 1;
 const SIG_SETMASK: usize = 2;
 
 fn sys_sigprocmask(args: &[usize; 6]) -> SyscallResult {
-    use crate::ipc::signal::{SIGKILL, SignalState};
-
     let how = args[0];
     let set_ptr = args[1];
     let oldset_ptr = args[2];
@@ -596,7 +597,7 @@ fn sys_sigprocmask(args: &[usize; 6]) -> SyscallResult {
     };
 
     // Under scheduler lock: read old mask, apply new mask.
-    let old_mask = crate::sched::with_current_task(|task| {
+    let old_mask = sched::with_current_task(|task| {
         let sig_state = task.signals.as_mut().ok_or(Errno::InvalidArgument)?;
 
         let old = sig_state.blocked;
@@ -632,21 +633,18 @@ fn sys_sigprocmask(args: &[usize; 6]) -> SyscallResult {
 /// If new_brk == 0, returns the current program break.
 /// Otherwise, grows or shrinks the heap by mapping/unmapping pages.
 fn sys_brk(args: &[usize; 6]) -> SyscallResult {
-    use crate::mm::addr::{PAGE_SIZE, VirtAddr};
-    use crate::mm::traits::PageFlags;
-
     let requested = args[0] as u64;
 
     // brk(0): query current break.
     if requested == 0 {
-        return crate::sched::with_current_task(|t| Ok(t.brk as usize));
+        return sched::with_current_task(|t| Ok(t.brk as usize));
     }
 
     // Page-align the request upward.
     let page_mask = (PAGE_SIZE as u64) - 1;
     let new_brk = (requested + page_mask) & !page_mask;
 
-    let cur_brk = crate::sched::with_current_task(|t| Ok(t.brk as usize))? as u64;
+    let cur_brk = sched::with_current_task(|t| Ok(t.brk as usize))? as u64;
 
     if new_brk == cur_brk {
         return Ok(new_brk as usize);
@@ -656,7 +654,7 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
         // Growing: allocate and map new pages.
         let mut addr = cur_brk;
         while addr < new_brk {
-            let _ = crate::sched::with_current_task(|task| {
+            let _ = sched::with_current_task(|task| {
                 let aspace = task.aspace.as_mut().ok_or(Errno::InvalidArgument)?;
                 aspace
                     .map_zeroed_page(VirtAddr::new(addr), PageFlags::USER_RW)
@@ -666,7 +664,7 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
         }
 
         // Update the task's brk.
-        crate::sched::with_current_task(|t| {
+        sched::with_current_task(|t| {
             t.brk = new_brk;
             Ok(new_brk as usize)
         })
@@ -674,13 +672,13 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
         // Shrinking: unmap pages from new_brk to cur_brk.
         let mut addr = new_brk;
         while addr < cur_brk {
-            let _ = crate::sched::with_current_task(|task| {
+            let _ = sched::with_current_task(|task| {
                 let aspace = task.aspace.as_mut().ok_or(Errno::InvalidArgument)?;
                 match aspace.unmap(VirtAddr::new(addr)) {
                     Ok(phys) => {
                         // SAFETY: a user page is mapped only here, and was
                         // just unmapped.
-                        unsafe { crate::mm::frame::dealloc_frame(phys) };
+                        unsafe { dealloc_frame(phys) };
                         Ok(())
                     }
                     Err(_) => Ok(()), // page wasn't mapped, skip
@@ -690,7 +688,7 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
         }
 
         // Update the task's brk.
-        crate::sched::with_current_task(|t| {
+        sched::with_current_task(|t| {
             t.brk = new_brk;
             Ok(new_brk as usize)
         })

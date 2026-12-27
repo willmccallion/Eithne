@@ -321,6 +321,7 @@ impl BuddyAllocator {
 #[cfg(test)]
 mod tests {
     use std::alloc::{Layout, alloc};
+    use std::iter;
     use std::vec::Vec;
 
     use super::*;
@@ -352,7 +353,7 @@ mod tests {
     }
 
     fn take_all_pages(allocator: &mut BuddyAllocator) -> Vec<PhysAddr> {
-        core::iter::from_fn(|| allocator.allocate(Order::PAGE)).collect()
+        iter::from_fn(|| allocator.allocate(Order::PAGE)).collect()
     }
 
     /// The next number of a fixed pseudo-random sequence (xorshift64).

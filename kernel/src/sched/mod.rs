@@ -16,7 +16,9 @@ use abi::Errno;
 use crate::arch::x86_64::paging::load_page_tables;
 use crate::fs::vfs;
 use crate::ipc::pipe::pipe_close;
+use crate::ipc::signal::{has_pending_signal_locked, send_signal_locked};
 use crate::sync::{InterruptGuard, IrqSpinlock, Once};
+use crate::{arch, println};
 use context::yield_now;
 use fd::FdKind;
 use process::Task;
@@ -40,7 +42,7 @@ pub static NEED_RESCHED: AtomicBool = AtomicBool::new(false);
 
 pub fn init() {
     let _ = SCHEDULER.call_once(|| IrqSpinlock::new(RoundRobinScheduler::new()));
-    crate::println!("[sched] round-robin scheduler initialized");
+    println!("[sched] round-robin scheduler initialized");
 }
 
 pub fn spawn(name: &'static str, entry_fn: fn() -> !) -> Option<TaskId> {
@@ -48,7 +50,7 @@ pub fn spawn(name: &'static str, entry_fn: fn() -> !) -> Option<TaskId> {
     let mut guard = sched.lock();
     let id = guard.alloc_id();
     let task = Task::new(id, name, entry_fn)?;
-    crate::println!("[sched] spawned task {:?} '{}'", id, name);
+    println!("[sched] spawned task {:?} '{}'", id, name);
     guard.add_task(task);
     Some(id)
 }
@@ -60,7 +62,7 @@ pub fn spawn_user_from_elf(elf_data: &[u8]) -> Option<TaskId> {
     let mut guard = sched.lock();
     let id = guard.alloc_id();
     let task = user::create_user_task_from_elf(id, "user_init", elf_data)?;
-    crate::println!("[sched] spawned user task {:?} '{}'", id, task.name);
+    println!("[sched] spawned user task {:?} '{}'", id, task.name);
     guard.add_task(task);
     Some(id)
 }
@@ -176,7 +178,7 @@ pub fn exit_current(wait_status: i32) -> ! {
         true
     });
     // The idle task is always ready to take over, so this is never reached.
-    crate::arch::halt()
+    arch::halt()
 }
 
 /// Close every file the current task has open.
@@ -219,7 +221,7 @@ pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), Errno> {
 
 /// Whether a signal is waiting to be delivered to the current task.
 fn has_pending_signal() -> bool {
-    with_scheduler(crate::ipc::signal::has_pending_signal_locked).unwrap_or(false)
+    with_scheduler(has_pending_signal_locked).unwrap_or(false)
 }
 
 /// Block the current task until it is woken, but only if `should_block`
@@ -265,7 +267,7 @@ pub fn send_signal_to(tid: TaskId, sig: u8) -> bool {
         return false;
     };
     let mut guard = sched.lock();
-    let posted = crate::ipc::signal::send_signal_locked(&mut guard, tid, sig);
+    let posted = send_signal_locked(&mut guard, tid, sig);
     if posted {
         NEED_RESCHED.store(true, Ordering::Release);
     }
@@ -292,7 +294,7 @@ pub fn yield_cpu() {
 ///
 /// Must be called with interrupts off, right before resuming the task.
 fn activate_task(switch: &PendingSwitch) {
-    crate::arch::set_syscall_stack(switch.new_kstack_top);
+    arch::set_syscall_stack(switch.new_kstack_top);
     // SAFETY: the tables belong to the incoming task, which is alive, or are
     // the kernel's own. Both map the kernel.
     unsafe { load_page_tables(switch.new_cr3) };

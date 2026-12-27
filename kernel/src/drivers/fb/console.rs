@@ -1,7 +1,7 @@
 use crate::sync::{IrqSpinlock, Once};
 
-use super::font::{FONT_HEIGHT, FONT_WIDTH};
-use super::{FB, clear, fill_rect, put_pixel, scroll_up};
+use super::font::{self, FONT_HEIGHT, FONT_WIDTH};
+use super::{FB, FrameBuffer, clear, fill_rect, put_pixel, scroll_up};
 
 /// Modern ANSI colour palette (slightly desaturated, easy on the eyes).
 const COLORS: [(u8, u8, u8); 16] = [
@@ -103,7 +103,7 @@ pub fn fb_write_str(s: &str) {
 
 /// Render a single character, handling control characters, ANSI escapes,
 /// and scrolling.
-fn put_char(con: &mut FbConsole, fb: &super::FrameBuffer, ch: u8) {
+fn put_char(con: &mut FbConsole, fb: &FrameBuffer, ch: u8) {
     match con.esc_state {
         EscState::Normal => match ch {
             ESC => {
@@ -160,7 +160,7 @@ fn put_char(con: &mut FbConsole, fb: &super::FrameBuffer, ch: u8) {
     }
 }
 
-fn dispatch_csi(con: &mut FbConsole, fb: &super::FrameBuffer, cmd: u8) {
+fn dispatch_csi(con: &mut FbConsole, fb: &FrameBuffer, cmd: u8) {
     // Copy buffer so we can mutate `con` freely below.
     let mut buf = [0u8; 16];
     let len = con.esc_len;
@@ -278,15 +278,8 @@ impl<'a> ParamIter<'a> {
 }
 
 /// Draw a single glyph at pixel position `(px, py)`.
-fn draw_glyph(
-    fb: &super::FrameBuffer,
-    px: usize,
-    py: usize,
-    ch: u8,
-    fg: (u8, u8, u8),
-    bg: (u8, u8, u8),
-) {
-    let glyph = super::font::glyph(ch);
+fn draw_glyph(fb: &FrameBuffer, px: usize, py: usize, ch: u8, fg: (u8, u8, u8), bg: (u8, u8, u8)) {
+    let glyph = font::glyph(ch);
     for (row, &bits) in glyph.iter().enumerate() {
         for col in 0..FONT_WIDTH {
             let on = (bits >> (7 - col)) & 1 != 0;

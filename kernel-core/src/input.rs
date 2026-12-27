@@ -18,8 +18,6 @@ pub enum Input {
     Typed(usize),
     /// A request to interrupt the program that reads.
     Interrupt,
-    /// Nothing yet.
-    Nothing,
 }
 
 impl InputBuffer {
@@ -48,11 +46,11 @@ impl InputBuffer {
         self.is_interrupted = true;
     }
 
-    /// Moves as much to `out` as there is and fits.
-    pub fn read(&mut self, out: &mut [u8]) -> Input {
+    /// Moves as much to `out` as there is and fits. `None` if that is nothing.
+    pub fn read(&mut self, out: &mut [u8]) -> Option<Input> {
         if self.is_interrupted {
             self.is_interrupted = false;
-            return Input::Interrupt;
+            return Some(Input::Interrupt);
         }
         let count = self.length.min(out.len());
         for byte in &mut out[..count] {
@@ -60,17 +58,7 @@ impl InputBuffer {
             self.start = (self.start + 1) % CAPACITY;
         }
         self.length -= count;
-        if count == 0 {
-            Input::Nothing
-        } else {
-            Input::Typed(count)
-        }
-    }
-
-    /// Whether a read would find nothing.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.length == 0 && !self.is_interrupted
+        (count > 0).then_some(Input::Typed(count))
     }
 }
 
@@ -93,8 +81,7 @@ mod tests {
     #[test]
     fn an_empty_buffer_has_nothing_to_read() {
         let mut input = InputBuffer::new();
-        assert!(input.is_empty());
-        assert_eq!(input.read(&mut [0; 4]), Input::Nothing);
+        assert_eq!(input.read(&mut [0; 4]), None);
     }
 
     #[test]
@@ -102,11 +89,11 @@ mod tests {
         let mut input = InputBuffer::new();
         type_text(&mut input, b"abc");
         let mut out = [0; 2];
-        assert_eq!(input.read(&mut out), Input::Typed(2));
+        assert_eq!(input.read(&mut out), Some(Input::Typed(2)));
         assert_eq!(&out, b"ab");
-        assert_eq!(input.read(&mut out), Input::Typed(1));
+        assert_eq!(input.read(&mut out), Some(Input::Typed(1)));
         assert_eq!(out[0], b'c');
-        assert!(input.is_empty());
+        assert_eq!(input.read(&mut out), None);
     }
 
     #[test]
@@ -116,7 +103,7 @@ mod tests {
         let _ = input.read(&mut [0; CAPACITY]);
         type_text(&mut input, b"abc");
         let mut out = [0; 3];
-        assert_eq!(input.read(&mut out), Input::Typed(3));
+        assert_eq!(input.read(&mut out), Some(Input::Typed(3)));
         assert_eq!(&out, b"abc");
     }
 
@@ -126,7 +113,7 @@ mod tests {
         type_text(&mut input, &[b'x'; CAPACITY]);
         input.push(b'y');
         let mut out = [0; CAPACITY + 1];
-        assert_eq!(input.read(&mut out), Input::Typed(CAPACITY));
+        assert_eq!(input.read(&mut out), Some(Input::Typed(CAPACITY)));
         assert!(!out.contains(&b'y'));
     }
 
@@ -134,9 +121,8 @@ mod tests {
     fn an_interrupt_waits_for_a_reader() {
         let mut input = InputBuffer::new();
         input.interrupt();
-        assert!(!input.is_empty());
-        assert_eq!(input.read(&mut [0; 4]), Input::Interrupt);
-        assert_eq!(input.read(&mut [0; 4]), Input::Nothing);
+        assert_eq!(input.read(&mut [0; 4]), Some(Input::Interrupt));
+        assert_eq!(input.read(&mut [0; 4]), None);
     }
 
     #[test]
@@ -146,8 +132,8 @@ mod tests {
         input.interrupt();
         input.push(b'a');
         let mut out = [0; 4];
-        assert_eq!(input.read(&mut out), Input::Interrupt);
-        assert_eq!(input.read(&mut out), Input::Typed(1));
+        assert_eq!(input.read(&mut out), Some(Input::Interrupt));
+        assert_eq!(input.read(&mut out), Some(Input::Typed(1)));
         assert_eq!(out[0], b'a');
     }
 }

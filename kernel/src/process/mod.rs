@@ -52,7 +52,7 @@ pub fn start_first(file: &[u8]) -> Result<TaskId, Errno> {
         parent: None,
     };
     let stack = TaskStack::allocate().ok_or(Errno::NoMemory)?;
-    sched::spawn(process, stack, first_frame)
+    Ok(sched::spawn(process, stack, first_frame))
 }
 
 /// Run `action` on the current process.

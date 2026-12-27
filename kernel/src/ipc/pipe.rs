@@ -10,8 +10,10 @@ use alloc::collections::BTreeMap;
 
 use abi::{Errno, Signal};
 
+use crate::println;
+use crate::process::signal::signal_current;
+use crate::sched::WaitQueue;
 use crate::sync::{IrqSpinlock, Once};
-use crate::{println, sched};
 
 /// Unique identifier for a pipe instance in the global table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -45,10 +47,6 @@ struct PipeInner {
     readers: usize,
     /// Number of open write-end handles.
     writers: usize,
-    /// Task blocked waiting for data (pipe_read found buffer empty).
-    blocked_reader: Option<u64>,
-    /// Task blocked waiting for space (pipe_write found buffer full).
-    blocked_writer: Option<u64>,
 }
 
 impl PipeInner {
@@ -60,8 +58,6 @@ impl PipeInner {
             count: 0,
             readers: 1,
             writers: 1,
-            blocked_reader: None,
-            blocked_writer: None,
         }
     }
 
@@ -96,6 +92,9 @@ struct PipeTable {
 
 static PIPES: Once<IrqSpinlock<PipeTable>> = Once::new();
 
+/// Where tasks wait for data or space in a pipe, or for its other end to close.
+static PIPE_CHANGED: WaitQueue = WaitQueue::new();
+
 pub fn init() {
     let _ = PIPES.call_once(|| {
         IrqSpinlock::new(PipeTable {
@@ -128,155 +127,70 @@ pub fn pipe_create() -> Option<(PipeHandle, PipeHandle)> {
 /// Read from a pipe. Blocks if the buffer is empty and writers still exist.
 /// Returns 0 (EOF) when all writers have closed.
 pub fn pipe_read(id: PipeId, buf: &mut [u8]) -> Result<usize, Errno> {
-    loop {
-        let wake_tid: Option<u64>;
-        {
-            let table = PIPES.get().ok_or(Errno::Io)?;
-            let mut guard = table.lock();
-            let pipe = guard.pipes.get_mut(&id.0).ok_or(Errno::InvalidArgument)?;
+    let length = PIPE_CHANGED.wait_until(|| poll_read(id, buf).transpose())??;
+    PIPE_CHANGED.wake_all();
+    Ok(length)
+}
 
-            if pipe.count > 0 {
-                let n = pipe.read_into(buf);
-                // If a writer was blocked waiting for space, extract its TID.
-                wake_tid = pipe.blocked_writer.take();
-                drop(guard);
-                // Wake the writer outside the PIPES lock.
-                if let Some(tid) = wake_tid {
-                    sched::wake_pipe_task(tid);
-                }
-                return Ok(n);
-            }
-
-            // Buffer empty — check if any writers remain.
-            if pipe.writers == 0 {
-                return Ok(0); // EOF
-            }
-
-            // Must block. Record our TID so the writer can wake us.
-            let my_tid = sched::current_task_id().ok_or(Errno::Io)?;
-            pipe.blocked_reader = Some(my_tid.0);
-        }
-
-        // This checks again with the scheduler locked, so a write in between is
-        // not missed. PIPES may be locked while the scheduler is, never the
-        // other way round.
-        sched::block_current_if_interruptible(|| {
-            let Some(table) = PIPES.get() else {
-                return false;
-            };
-            let guard = table.lock();
-            guard
-                .pipes
-                .get(&id.0)
-                .is_some_and(|p| p.count == 0 && p.writers > 0)
-        })?;
+/// Read what there is. `None` if that is nothing yet.
+fn poll_read(id: PipeId, buf: &mut [u8]) -> Result<Option<usize>, Errno> {
+    let mut table = PIPES.get().ok_or(Errno::Io)?.lock();
+    let pipe = table.pipes.get_mut(&id.0).ok_or(Errno::InvalidArgument)?;
+    if pipe.count == 0 && pipe.writers > 0 {
+        return Ok(None);
     }
+    Ok(Some(pipe.read_into(buf)))
 }
 
 /// Write to a pipe. Blocks if the buffer is full and readers still exist.
 /// Returns `BrokenPipe` when all readers have closed.
 pub fn pipe_write(id: PipeId, buf: &[u8]) -> Result<usize, Errno> {
     let mut written = 0;
-
     while written < buf.len() {
-        let wake_tid: Option<u64>;
-        {
-            let table = PIPES.get().ok_or(Errno::Io)?;
-            let mut guard = table.lock();
-            let pipe = guard.pipes.get_mut(&id.0).ok_or(Errno::InvalidArgument)?;
-
-            // No readers — broken pipe. Send SIGPIPE to the writer.
-            if pipe.readers == 0 {
-                if let Some(my_tid) = sched::current_task_id() {
-                    let _ = sched::send_signal_to(my_tid, Signal::BrokenPipe);
-                }
-                return Err(Errno::BrokenPipe);
-            }
-
-            if pipe.count < PIPE_BUF_SIZE {
-                let n = pipe.write_from(&buf[written..]);
-                written += n;
-                // Wake blocked reader.
-                wake_tid = pipe.blocked_reader.take();
-                drop(guard);
-                if let Some(tid) = wake_tid {
-                    sched::wake_pipe_task(tid);
-                }
-                continue;
-            }
-
-            // Buffer full — must block.
-            let my_tid = sched::current_task_id().ok_or(Errno::Io)?;
-            pipe.blocked_writer = Some(my_tid.0);
-        }
-
-        let blocked = sched::block_current_if_interruptible(|| {
-            let Some(table) = PIPES.get() else {
-                return false;
-            };
-            let guard = table.lock();
-            guard
-                .pipes
-                .get(&id.0)
-                .is_some_and(|p| p.count >= PIPE_BUF_SIZE && p.readers > 0)
-        });
-        if let Err(errno) = blocked {
+        let piece = PIPE_CHANGED.wait_until(|| poll_write(id, &buf[written..]).transpose());
+        match piece.flatten() {
+            Ok(length) => written += length,
             // The caller has to know about the bytes that are already gone.
-            return if written > 0 { Ok(written) } else { Err(errno) };
+            Err(Errno::Interrupted) if written > 0 => break,
+            Err(errno) => return Err(errno),
         }
+        PIPE_CHANGED.wake_all();
     }
-
     Ok(written)
 }
 
-/// Close one end of a pipe. Decrements the refcount for the appropriate end.
-/// When all writers close, blocked readers are woken (they see EOF).
-/// When all readers close, blocked writers are woken (they see BrokenPipe).
-/// When both refcounts reach zero, the pipe is removed from the table.
+/// Write as much as there is space for. `None` if there is none yet.
+fn poll_write(id: PipeId, buf: &[u8]) -> Result<Option<usize>, Errno> {
+    let mut table = PIPES.get().ok_or(Errno::Io)?.lock();
+    let pipe = table.pipes.get_mut(&id.0).ok_or(Errno::InvalidArgument)?;
+    if pipe.readers == 0 {
+        drop(table);
+        let _ = signal_current(Signal::BrokenPipe);
+        return Err(Errno::BrokenPipe);
+    }
+    let length = pipe.write_from(buf);
+    Ok((length > 0).then_some(length))
+}
+
+/// Close one end of a pipe. The pipe goes away with the last end.
 pub fn pipe_close(handle: PipeHandle) {
     let Some(table) = PIPES.get() else {
         return;
     };
-
-    let wake_tid: Option<u64>;
-    let should_remove: bool;
     {
         let mut guard = table.lock();
         let Some(pipe) = guard.pipes.get_mut(&handle.pipe_id.0) else {
             return;
         };
-
         match handle.end {
-            PipeEnd::Read => {
-                pipe.readers = pipe.readers.saturating_sub(1);
-                // If last reader closed, wake the blocked writer.
-                wake_tid = if pipe.readers == 0 {
-                    pipe.blocked_writer.take()
-                } else {
-                    None
-                };
-            }
-            PipeEnd::Write => {
-                pipe.writers = pipe.writers.saturating_sub(1);
-                // If last writer closed, wake the blocked reader (it will see EOF).
-                wake_tid = if pipe.writers == 0 {
-                    pipe.blocked_reader.take()
-                } else {
-                    None
-                };
-            }
+            PipeEnd::Read => pipe.readers = pipe.readers.saturating_sub(1),
+            PipeEnd::Write => pipe.writers = pipe.writers.saturating_sub(1),
         }
-
-        should_remove = pipe.readers == 0 && pipe.writers == 0;
-        if should_remove {
+        if pipe.readers == 0 && pipe.writers == 0 {
             let _ = guard.pipes.remove(&handle.pipe_id.0);
         }
     }
-    // PIPES lock dropped — now safe to call into the scheduler.
-
-    if let Some(tid) = wake_tid {
-        sched::wake_pipe_task(tid);
-    }
+    PIPE_CHANGED.wake_all();
 }
 
 /// Increment the refcount for a pipe end. Called during fork's fd table clone.

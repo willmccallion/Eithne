@@ -10,7 +10,7 @@ use crate::arch::trap_frame::TrapFrame;
 use crate::mm::user_memory::{UserPtr, read_c_string};
 use crate::process::loader::STACK_SIZE;
 use crate::process::{exec, exit, fork, with_current_process};
-use crate::sched;
+use crate::sched::{self, Child, TaskId, wait_for_child};
 
 /// How much of a program's stack its arguments can take up.
 const ARGUMENTS_MAX: usize = STACK_SIZE / 2;
@@ -62,8 +62,7 @@ pub fn sys_exit(args: &[usize; 6]) -> SyscallResult {
 
 /// `sys_getpid() -> pid`
 pub fn sys_getpid() -> SyscallResult {
-    let tid = sched::current_task_id().ok_or(Errno::Io)?;
-    Ok(tid.0 as usize)
+    Ok(sched::current_task_id()?.0 as usize)
 }
 
 /// `sys_getppid() -> parent pid`
@@ -71,25 +70,18 @@ pub fn sys_getppid() -> SyscallResult {
     with_current_process(|process| Ok(process.parent.map_or(0, |parent| parent.0 as usize)))
 }
 
-/// `pid` semantics:
-///   - `usize::MAX` (i.e. -1 as unsigned): wait for any child
-///   - otherwise: wait for the specific child PID
-const WAIT_ANY: u64 = u64::MAX;
+/// What programs pass to `sys_wait4` to wait for any child, -1.
+const ANY_CHILD: usize = usize::MAX;
 
 /// `sys_wait4(pid, status_ptr) -> child_pid`
 pub fn sys_wait4(args: &[usize; 6]) -> SyscallResult {
-    let raw_pid = args[0];
+    let child = match args[0] {
+        ANY_CHILD => Child::Any,
+        pid => Child::Only(TaskId(pid as u64)),
+    };
     let user_status = UserPtr::<i32>::optional(args[1]);
 
-    // Convert to the u64 the scheduler expects.
-    // -1 (0xFFFF...) means "any child".
-    let child_pid = if raw_pid as isize == -1 {
-        WAIT_ANY
-    } else {
-        raw_pid as u64
-    };
-
-    let (pid, status) = sched::wait_for_child(child_pid)?;
+    let (pid, status) = wait_for_child(child)?;
     if let Some(user_status) = user_status {
         user_status.write(&status.to_raw())?;
     }

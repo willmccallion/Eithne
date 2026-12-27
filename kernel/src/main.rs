@@ -19,7 +19,7 @@ use core::ptr::NonNull;
 use core::slice;
 
 use abi::OpenFlags;
-use drivers::pci;
+use drivers::{pci, virtio};
 use fs::NodeFile;
 use kernel_core::file_system::NodeKind;
 use kernel_core::path::AbsolutePath;
@@ -242,7 +242,7 @@ fn kernel_main(
     arch::syscall::init();
 
     arch::serial::enable_rx_interrupt();
-    drivers::block::init(&pci_devices);
+    virtio::init(&pci_devices);
 
     if let Some(fb) = fb_info {
         drivers::fb::init(fb);

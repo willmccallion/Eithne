@@ -35,6 +35,8 @@ const HEADER_HAS_FUNCTIONS: u8 = 1 << 7;
 const HEADER_OF_DEVICE: u8 = 0;
 const HEADER_OF_BRIDGE: u8 = 1;
 
+/// How many base address registers a device has. Bridges have fewer.
+const BAR_COUNT: u8 = 6;
 /// How far apart the base address registers are.
 const BAR_SIZE: u8 = 4;
 const BAR_IS_FOR_PORTS: u32 = 1;
@@ -185,9 +187,12 @@ impl PciAddress {
         successors(first, move |&capability| read_link(capability + 1)).take(CAPABILITIES_MAX)
     }
 
-    /// What base address register number `index` holds. `None` if it is unused
-    /// or for ports.
+    /// What base address register number `index` holds. `None` if it is unused,
+    /// for ports, or does not exist.
     pub fn memory_bar(self, index: u8) -> Option<MemoryBar> {
+        if index >= BAR_COUNT {
+            return None;
+        }
         let register = FIRST_BAR + index * BAR_SIZE;
         let low = self.read_u32(register);
         if low == 0 || low & BAR_IS_FOR_PORTS != 0 {
@@ -208,7 +213,7 @@ impl PciAddress {
 
     fn memory_bars(self) -> impl Iterator<Item = MemoryBar> {
         let count = match self.read_u8(HEADER_TYPE) & !HEADER_HAS_FUNCTIONS {
-            HEADER_OF_DEVICE => 6,
+            HEADER_OF_DEVICE => BAR_COUNT,
             HEADER_OF_BRIDGE => 2,
             _ => 0,
         };

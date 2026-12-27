@@ -5,16 +5,16 @@
 //! top-level slots that they leave empty.
 
 use core::arch::asm;
+use core::cell::UnsafeCell;
+use core::iter::once;
 use core::ptr;
 
 use abi::Errno;
 
-use super::page_table::{Entry, EntryFlags, Level, PageTable, Pml4, Pt, entries_below};
-use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
+use super::page_table::{Entry, EntryFlags, Level, PageTable, Pd, Pdpt, Pml4, Pt, entries_below};
+use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt, use_direct_map};
 use crate::mm::frame;
 use crate::mm::layout::{KERNEL_VIRT_BASE, USER_SPACE_END};
-use crate::println;
-use crate::sync::Once;
 
 /// The flags that every page of a program has.
 const USER_PAGE: EntryFlags = EntryFlags::PRESENT.with(EntryFlags::USER);
@@ -64,21 +64,19 @@ impl From<MapError> for Errno {
     }
 }
 
-/// The top-level table that holds only the kernel's mappings.
-static KERNEL_CR3: Once<PhysAddr> = Once::new();
+/// The top-level table that holds only the kernel's mappings. The kernel is
+/// mapped where it is physically, so this is a frame like any other.
+struct KernelTable(UnsafeCell<PageTable<Pml4>>);
 
-/// Keep the current page tables as the kernel's own.
-///
-/// Must be called once, after `init_higher_half` and before the first process.
-pub fn save_boot_mappings() {
-    let _ = KERNEL_CR3.set(current_cr3());
-}
+// SAFETY: only `init` changes the table, before there are any tasks.
+unsafe impl Sync for KernelTable {}
+
+static KERNEL_TABLE: KernelTable = KernelTable(UnsafeCell::new(PageTable::EMPTY));
 
 /// The top-level page table with only the kernel's mappings, which the idle
 /// loop runs on.
-#[allow(clippy::expect_used)] // Boot-time invariant: save_boot_mappings() comes before any task.
 pub fn kernel_cr3() -> PhysAddr {
-    *KERNEL_CR3.get().expect("save_boot_mappings() not called")
+    PhysAddr::new(KERNEL_TABLE.0.get().expose_provenance() as u64)
 }
 
 fn current_cr3() -> PhysAddr {
@@ -241,11 +239,23 @@ impl AddressSpace {
             .filter(|(start, entry)| entry.is_present() && !kernel_pml4.entry(*start).is_present())
     }
 
-    fn user_pages(&self) -> impl Iterator<Item = (VirtAddr, Entry<Pt>)> {
+    /// The entries that lead to a page directory of this process.
+    fn user_directories(&self) -> impl Iterator<Item = (VirtAddr, Entry<Pdpt>)> {
         // SAFETY: the borrow of the address space keeps its tables in place.
         self.user_slots()
             .flat_map(|slot| unsafe { entries_below(slot) })
+    }
+
+    /// The entries that lead to a bottom level table of this process.
+    fn user_tables(&self) -> impl Iterator<Item = (VirtAddr, Entry<Pd>)> {
+        // SAFETY: as for the directories.
+        self.user_directories()
             .flat_map(|entry| unsafe { entries_below(entry) })
+    }
+
+    fn user_pages(&self) -> impl Iterator<Item = (VirtAddr, Entry<Pt>)> {
+        // SAFETY: as for the directories.
+        self.user_tables()
             .flat_map(|entry| unsafe { entries_below(entry) })
     }
 
@@ -261,34 +271,27 @@ impl AddressSpace {
 }
 
 impl Drop for AddressSpace {
-    /// Frees the pages first and then the tables from the bottom up, so that
-    /// each step can still read the tables above.
+    /// Frees the pages first and then the tables from the bottom up, because
+    /// finding a frame takes the tables above it.
     fn drop(&mut self) {
-        // SAFETY: only this address space maps the frames. The scheduler and
-        // exec load other tables before they drop one.
-        unsafe {
-            free_targets(self.user_pages());
-            free_targets(
-                self.user_slots()
-                    .flat_map(|slot| entries_below(slot))
-                    .flat_map(|entry| entries_below(entry)),
-            );
-            free_targets(self.user_slots().flat_map(|slot| entries_below(slot)));
-            free_targets(self.user_slots());
-            frame::dealloc_frame(self.cr3);
+        let frames = targets(self.user_pages())
+            .chain(targets(self.user_tables()))
+            .chain(targets(self.user_directories()))
+            .chain(targets(self.user_slots()))
+            .chain(once(self.cr3));
+        for frame in frames {
+            // SAFETY: only this address space maps the frame. The scheduler and
+            // exec load other tables before they drop one.
+            unsafe { frame::dealloc_frame(frame) };
         }
     }
 }
 
-/// Free the frame that each entry points at.
-///
-/// # Safety
-/// The frames must have come from `alloc_frame`, with nothing using them.
-unsafe fn free_targets<L: Level>(entries: impl Iterator<Item = (VirtAddr, Entry<L>)>) {
-    for (_, entry) in entries {
-        // SAFETY: the caller guarantees the same.
-        unsafe { frame::dealloc_frame(entry.target()) };
-    }
+/// The frame that each entry points at.
+fn targets<L: Level>(
+    entries: impl Iterator<Item = (VirtAddr, Entry<L>)>,
+) -> impl Iterator<Item = PhysAddr> {
+    entries.map(|(_, entry)| entry.target())
 }
 
 /// Copy the contents of one frame to another.
@@ -308,34 +311,32 @@ fn flush_tlb_entry(address: VirtAddr) {
     unsafe { asm!("invlpg [{}]", in(reg) address.as_u64(), options(nostack, preserves_flags)) };
 }
 
-/// Map all physical memory below `max_phys` at `KERNEL_VIRT_BASE` as well,
-/// keeping the mappings that UEFI set up.
-#[allow(clippy::expect_used)] // Nothing can run without the direct map.
-pub fn init_higher_half(max_phys: u64) {
-    const GIB: u64 = 1 << 30;
-    const KERNEL_TABLE: EntryFlags = EntryFlags::PRESENT.with(EntryFlags::WRITABLE);
-    const DIRECT_MAP: EntryFlags = KERNEL_TABLE
+/// Use the kernel's own top-level table from here on. It has the mappings that
+/// UEFI set up, and a direct map of all physical memory below `memory_end`.
+///
+/// # Safety
+/// UEFI's page tables must be in use, and there must be no tasks yet.
+pub unsafe fn init(memory_end: PhysAddr) -> Result<(), MapError> {
+    const GIB: usize = 1 << 30;
+    const TABLE: EntryFlags = EntryFlags::PRESENT.with(EntryFlags::WRITABLE);
+    const DIRECT_MAP: EntryFlags = TABLE
         .with(EntryFlags::HUGE)
         .with(EntryFlags::GLOBAL)
         .with(EntryFlags::NO_EXECUTE);
 
-    let cr3 = frame::alloc_frame().expect("no memory for the kernel's page table");
-    // SAFETY: the new frame is unused, and nothing else refers to it yet.
-    let pml4 = unsafe {
-        copy_frame(current_cr3(), cr3);
-        PageTable::<Pml4>::at_mut(cr3)
-    };
-
-    let gib_count = max_phys.div_ceil(GIB);
-    for start in (0..gib_count).map(|index| index * GIB) {
+    // SAFETY: nothing uses the kernel's table before the first task.
+    unsafe { copy_frame(current_cr3(), kernel_cr3()) };
+    // SAFETY: as above.
+    let pml4 = unsafe { PageTable::<Pml4>::at_mut(kernel_cr3()) };
+    for start in (0..memory_end.as_u64()).step_by(GIB) {
         let address = VirtAddr::new(KERNEL_VIRT_BASE + start);
-        let pdpt = pml4
-            .table_or_new(address, KERNEL_TABLE)
-            .expect("no memory for the direct map");
+        let pdpt = pml4.table_or_new(address, TABLE)?;
         *pdpt.entry_mut(address) = Entry::new(PhysAddr::new(start), DIRECT_MAP);
     }
 
     // SAFETY: the table keeps every mapping in use, and is never freed.
-    unsafe { load_page_tables(cr3) };
-    println!("[paging] direct map of {gib_count} GiB at {KERNEL_VIRT_BASE:#x}");
+    unsafe { load_page_tables(kernel_cr3()) };
+    // SAFETY: the table just loaded maps all memory there.
+    unsafe { use_direct_map(KERNEL_VIRT_BASE) };
+    Ok(())
 }

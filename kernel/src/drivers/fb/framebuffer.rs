@@ -23,6 +23,13 @@ pub struct FramebufferInfo {
     pub channel_order: ChannelOrder,
 }
 
+impl FramebufferInfo {
+    /// The first address past the framebuffer.
+    pub const fn end(&self) -> PhysAddr {
+        self.start.offset(self.size_bytes as u64)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Color {
     red: u8,

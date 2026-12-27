@@ -156,6 +156,10 @@ pub struct PageTable<L> {
 const _: () = assert!(size_of::<PageTable<Pml4>>() == PAGE_SIZE);
 
 impl<L: Level> PageTable<L> {
+    pub const EMPTY: Self = Self {
+        entries: [Entry::EMPTY; ENTRY_COUNT],
+    };
+
     /// The table in `frame`.
     ///
     /// # Safety

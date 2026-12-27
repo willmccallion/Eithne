@@ -1,9 +1,9 @@
 //! Child processes.
 
+use libsys::WaitStatus;
 use libsys::syscall::{sys_exit, sys_fork, sys_waitpid};
-use libsys::{Errno, WaitStatus};
 
-use crate::check::{Failure, expect, failed_with, succeeds};
+use crate::check::{Failure, expect, succeeds};
 
 /// Runs `body` in a child process, which exits with the code it returns.
 pub fn run_in_child(body: impl FnOnce() -> u8) -> Result<WaitStatus, Failure> {
@@ -22,14 +22,8 @@ pub fn spawn(body: impl FnOnce() -> u8) -> Result<usize, Failure> {
 /// Waits for the child `pid` to end.
 pub fn wait_for(pid: usize) -> Result<WaitStatus, Failure> {
     let mut raw_status = 0;
-    let returned = loop {
-        let returned = sys_waitpid(pid, &mut raw_status);
-        if !failed_with(returned, Errno::Interrupted) {
-            break returned;
-        }
-    };
     expect(
-        succeeds("waitpid", returned)? == pid,
+        succeeds("waitpid", sys_waitpid(pid, &mut raw_status))? == pid,
         "waitpid returns the child it was asked for",
     )?;
     WaitStatus::from_raw(raw_status)

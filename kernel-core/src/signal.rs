@@ -59,16 +59,19 @@ impl SignalState {
     /// Forgets the handlers, which are part of a program that is about to be
     /// replaced.
     pub fn forget_handlers(&mut self) {
-        for action in &mut self.actions {
-            if matches!(action.response(), SignalResponse::Call(_)) {
-                *action = SignalAction::DEFAULT;
+        for signal in (0..SIGNAL_COUNT as u8).filter_map(Signal::from_number) {
+            if matches!(self.action(signal).response(), SignalResponse::Call(_)) {
+                self.set_action(signal, SignalAction::DEFAULT);
             }
         }
     }
 
-    /// Adds a signal to those waiting. It stays there while it is blocked.
+    /// Adds a signal to those waiting, unless the process ignores it. It stays
+    /// there while it is blocked.
     pub const fn post(&mut self, signal: Signal) {
-        self.pending = self.pending.with(signal);
+        if !self.ignores(signal) {
+            self.pending = self.pending.with(signal);
+        }
     }
 
     /// Whether a signal is waiting that is not blocked.
@@ -80,27 +83,22 @@ impl SignalState {
     /// Takes the next signal that the process has to act on. A handler's
     /// signal is blocked until [`set_blocked`](Self::set_blocked) undoes that.
     pub const fn take_next_delivery(&mut self) -> Option<Delivery> {
-        while let Some(signal) = self.next_deliverable() {
-            self.pending = self.pending.without(signal);
-            let action = self.action(signal);
-            match action.response() {
-                SignalResponse::Call(handler) => {
-                    let blocked_before = self.blocked;
-                    self.set_blocked(blocked_before.union(action.blocked).with(signal));
-                    return Some(Delivery::Call(HandlerCall {
-                        signal,
-                        handler,
-                        restorer: action.restorer,
-                        blocked_before,
-                    }));
-                }
-                SignalResponse::Default if ends_process(signal) => {
-                    return Some(Delivery::Terminate(signal));
-                }
-                SignalResponse::Default | SignalResponse::Ignore => {}
-            }
-        }
-        None
+        let Some(signal) = self.next_deliverable() else {
+            return None;
+        };
+        self.pending = self.pending.without(signal);
+        let action = self.action(signal);
+        let SignalResponse::Call(handler) = action.response() else {
+            return Some(Delivery::Terminate(signal));
+        };
+        let blocked_before = self.blocked;
+        self.set_blocked(blocked_before.union(action.blocked).with(signal));
+        Some(Delivery::Call(HandlerCall {
+            signal,
+            handler,
+            restorer: action.restorer,
+            blocked_before,
+        }))
     }
 
     /// The action for `signal`.
@@ -113,6 +111,17 @@ impl SignalState {
     pub const fn set_action(&mut self, signal: Signal, action: SignalAction) {
         if !matches!(signal, Signal::Kill) {
             self.actions[signal.number() as usize] = action;
+        }
+        if self.ignores(signal) {
+            self.pending = self.pending.without(signal);
+        }
+    }
+
+    const fn ignores(&self, signal: Signal) -> bool {
+        match self.action(signal).response() {
+            SignalResponse::Default => !ends_process(signal),
+            SignalResponse::Ignore => true,
+            SignalResponse::Call(_) => false,
         }
     }
 
@@ -187,19 +196,31 @@ mod tests {
     fn an_ended_child_is_no_reason_to_act() {
         let mut state = SignalState::new();
         state.post(Signal::ChildExited);
-        assert_eq!(state.take_next_delivery(), None);
+        assert!(!state.has_deliverable());
     }
 
     #[test]
-    fn ignored_signals_are_skipped() {
+    fn ignored_signals_do_not_wait() {
         let mut state = SignalState::new();
         state.set_action(Signal::Interrupt, SignalAction::IGNORE);
         state.post(Signal::Interrupt);
-        state.post(Signal::Terminate);
-        assert_eq!(
-            state.take_next_delivery(),
-            Some(Delivery::Terminate(Signal::Terminate))
-        );
+        assert!(!state.has_deliverable());
+    }
+
+    #[test]
+    fn ignoring_a_signal_drops_one_that_is_waiting() {
+        let mut state = SignalState::new();
+        state.post(Signal::Interrupt);
+        state.set_action(Signal::Interrupt, SignalAction::IGNORE);
+        assert!(!state.has_deliverable());
+    }
+
+    #[test]
+    fn a_new_program_does_not_learn_of_an_earlier_child() {
+        let mut state = state_with_handler(Signal::ChildExited);
+        state.post(Signal::ChildExited);
+        state.forget_handlers();
+        assert!(!state.has_deliverable());
     }
 
     #[test]

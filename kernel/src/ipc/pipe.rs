@@ -170,7 +170,6 @@ pub fn pipe_read(id: PipeId, buf: &mut [u8]) -> Result<usize, Errno> {
                 .get(&id.0)
                 .is_some_and(|p| p.count == 0 && p.writers > 0)
         })?;
-        // Woken — loop back and re-try the read (or return EINTR).
     }
 }
 
@@ -211,7 +210,7 @@ pub fn pipe_write(id: PipeId, buf: &[u8]) -> Result<usize, Errno> {
             pipe.blocked_writer = Some(my_tid.0);
         }
 
-        sched::block_current_if_interruptible(|| {
+        let blocked = sched::block_current_if_interruptible(|| {
             let Some(table) = PIPES.get() else {
                 return false;
             };
@@ -220,7 +219,11 @@ pub fn pipe_write(id: PipeId, buf: &[u8]) -> Result<usize, Errno> {
                 .pipes
                 .get(&id.0)
                 .is_some_and(|p| p.count >= PIPE_BUF_SIZE && p.readers > 0)
-        })?;
+        });
+        if let Err(errno) = blocked {
+            // The caller has to know about the bytes that are already gone.
+            return if written > 0 { Ok(written) } else { Err(errno) };
+        }
     }
 
     Ok(written)

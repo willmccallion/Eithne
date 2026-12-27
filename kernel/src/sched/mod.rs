@@ -200,47 +200,40 @@ fn close_all_files() {
 /// Returns `Err(NoChildren)` if the caller has no children.
 pub fn wait_for_child(child_pid: u64) -> Result<(u64, i32), Errno> {
     loop {
-        let mut outcome = None;
-        switch_task(|sched| {
-            outcome = sched.poll_child(child_pid);
-            let is_waiting = outcome.is_none();
-            if is_waiting {
-                sched.block_current();
-            }
-            is_waiting
-        });
-        if let Some(outcome) = outcome {
+        if let Some(outcome) = poll_or_block(|sched| sched.poll_child(child_pid))? {
             return outcome;
         }
-        if has_pending_signal() {
-            return Err(Errno::Interrupted);
-        }
     }
-}
-
-/// Whether a signal is waiting to be delivered to the current task.
-fn has_pending_signal() -> bool {
-    with_scheduler(|sched| sched.current_has_signal()).unwrap_or(false)
 }
 
 /// Block the current task until it is woken, but only if `should_block`
-/// returns true. Returns `Err(Interrupted)` if a signal woke it.
+/// returns true. The caller has to check again what it is waiting for.
 ///
-/// The condition is checked with the scheduler locked and interrupts off, so
-/// an event cannot arrive between the check and the task being marked Blocked.
+/// Returns `Err(Interrupted)` instead of blocking if a signal is waiting, so a
+/// task that a signal wakes finds out when it tries to block again.
 pub fn block_current_if_interruptible(should_block: impl FnOnce() -> bool) -> Result<(), Errno> {
-    let mut has_blocked = false;
+    poll_or_block(|_| (!should_block()).then_some(())).map(|_| ())
+}
+
+/// Return what `poll` finds. If that is nothing, block until the current task
+/// is woken, or return `Err(Interrupted)` if a signal is waiting.
+///
+/// All of this happens with the scheduler locked and interrupts off, so
+/// neither a wake-up nor a signal can slip in before the task is blocked.
+fn poll_or_block<T>(
+    poll: impl FnOnce(&mut RoundRobinScheduler) -> Option<T>,
+) -> Result<Option<T>, Errno> {
+    let mut outcome = Ok(None);
     switch_task(|sched| {
-        has_blocked = should_block();
-        if has_blocked {
+        let found = poll(sched);
+        if found.is_none() && !sched.current_has_signal() {
             sched.block_current();
+            return true;
         }
-        has_blocked
+        outcome = found.map(Some).ok_or(Errno::Interrupted);
+        false
     });
-    if has_blocked && has_pending_signal() {
-        return Err(Errno::Interrupted);
-    }
-    Ok(())
+    outcome
 }
 
 /// Wake the specific task blocked on serial read. Called from the serial

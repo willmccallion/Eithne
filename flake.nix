@@ -27,7 +27,6 @@
           packages = [
             rustToolchain
             pkgs.qemu
-            pkgs.gnumake
           ];
 
           OVMF_X64 = "${ovmf}/FV/OVMF.fd";

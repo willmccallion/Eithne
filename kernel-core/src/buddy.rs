@@ -7,7 +7,7 @@
 use core::ptr::NonNull;
 use core::{ptr, slice};
 
-use crate::addr::{MemoryRegion, PAGE_SIZE, PhysAddr};
+use crate::addr::{MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr};
 
 /// Number of block sizes: 4 KiB up to 4 MiB.
 const ORDER_COUNT: usize = 11;
@@ -76,11 +76,8 @@ impl FreeList {
     const EMPTY: Self = Self { head: None };
 
     /// # Safety
-    /// The block at `addr` must be writable, unused and in no list, and not
-    /// start at address 0.
-    const unsafe fn push(&mut self, addr: PhysAddr) {
-        // SAFETY: the caller rules out address 0.
-        let block = unsafe { NonNull::new_unchecked(addr.as_u64() as *mut FreeBlock) };
+    /// The block must be writable, unused and in no list.
+    const unsafe fn push(&mut self, block: NonNull<FreeBlock>) {
         let node = FreeBlock {
             next: self.head,
             prev: None,
@@ -94,18 +91,18 @@ impl FreeList {
         self.head = Some(block);
     }
 
-    fn pop(&mut self) -> Option<PhysAddr> {
-        let addr = PhysAddr::new(self.head?.as_ptr() as u64);
+    fn pop(&mut self) -> Option<NonNull<FreeBlock>> {
+        let block = self.head?;
         // SAFETY: the head is in this list.
-        unsafe { self.remove(addr) };
-        Some(addr)
+        unsafe { self.remove(block) };
+        Some(block)
     }
 
     /// # Safety
-    /// The block at `addr` must be in this list.
-    const unsafe fn remove(&mut self, addr: PhysAddr) {
+    /// The block must be in this list.
+    const unsafe fn remove(&mut self, block: NonNull<FreeBlock>) {
         // SAFETY: blocks in the list hold a valid node.
-        let FreeBlock { next, prev } = unsafe { ptr::read(addr.as_u64() as *const FreeBlock) };
+        let FreeBlock { next, prev } = unsafe { block.read() };
         match prev {
             // SAFETY: neighbours are in the list, and nothing else borrows them.
             Some(mut prev) => unsafe { prev.as_mut() }.next = next,
@@ -128,12 +125,12 @@ struct BitmapLayout {
 }
 
 impl BitmapLayout {
-    /// Lays out a bitmap for the frames from `start` up to `end`.
-    fn new(start: PhysAddr, end: PhysAddr) -> Self {
+    /// Lays out a bitmap for the frames in `covered`.
+    fn new(covered: &MemoryRegion) -> Self {
         // Pairs are found by address, so counting starts at a multiple of the
         // largest block.
-        let base = start.as_u64() & !(Order::LARGEST.size_bytes() - 1);
-        let frame_count = ((end.as_u64() - base) / PAGE_SIZE as u64) as usize;
+        let base = covered.start.as_u64() & !(Order::LARGEST.size_bytes() - 1);
+        let frame_count = ((covered.end().as_u64() - base) / PAGE_SIZE as u64) as usize;
 
         let mut bit_count = 0;
         let mut first_bit = [0; MERGING_ORDER_COUNT];
@@ -169,6 +166,8 @@ pub struct BuddyAllocator {
     /// One bit per pair of buddies, set while exactly one of them is free.
     pair_bits: &'static mut [u8],
     layout: BitmapLayout,
+    /// Where physical address 0 is mapped.
+    memory_start: VirtAddr,
     free_page_count: usize,
 }
 
@@ -177,24 +176,29 @@ unsafe impl Send for BuddyAllocator {}
 
 impl BuddyAllocator {
     /// Takes over the memory in `regions`, using part of one for bookkeeping.
-    /// Returns `None` if no region is large enough for that.
+    /// More can be [added](Self::add) later, as long as it is in `covered`.
+    /// Returns `None` if no region is large enough for the bookkeeping.
     ///
     /// # Safety
-    /// The regions must not be empty, overlap or be used by anything else. They
-    /// must start on a page boundary above address 0 and stay writable at their
-    /// physical addresses for as long as the allocator or its blocks are in use.
+    /// The regions must be in `covered`, and not overlap or be used by anything
+    /// else. Every address in `covered` must be mapped `memory_start` further
+    /// on, which is not 0, for as long as the allocator or its blocks are in
+    /// use.
     #[must_use]
-    pub unsafe fn new(regions: &[MemoryRegion]) -> Option<Self> {
-        let start = regions.iter().map(|region| region.start).min()?;
-        let end = regions.iter().map(MemoryRegion::end).max()?;
-        let layout = BitmapLayout::new(start, end);
-        let bitmap_region = regions
-            .iter()
-            .position(|region| region.page_count >= layout.page_count())?;
+    pub unsafe fn new(
+        covered: &MemoryRegion,
+        memory_start: VirtAddr,
+        regions: impl Iterator<Item = MemoryRegion> + Clone,
+    ) -> Option<Self> {
+        let layout = BitmapLayout::new(covered);
+        let bitmap_start = regions
+            .clone()
+            .find(|region| region.page_count >= layout.page_count())?
+            .start;
 
-        let bitmap = regions[bitmap_region].start.as_u64() as *mut u8;
+        let bitmap = memory_start.offset(bitmap_start.as_u64()).as_mut_ptr();
         // SAFETY: the region is unused memory with room for the bitmap.
-        unsafe { bitmap.write_bytes(0, layout.size_bytes) };
+        unsafe { ptr::write_bytes(bitmap, 0, layout.size_bytes) };
         // SAFETY: the bytes were just written, and no block will cover them.
         let pair_bits = unsafe { slice::from_raw_parts_mut(bitmap, layout.size_bytes) };
 
@@ -202,19 +206,38 @@ impl BuddyAllocator {
             free_lists: [FreeList::EMPTY; ORDER_COUNT],
             pair_bits,
             layout,
+            memory_start,
             free_page_count: 0,
         };
-        for (index, region) in regions.iter().enumerate() {
-            let reserved_pages = if index == bitmap_region {
-                layout.page_count()
-            } else {
-                0
-            };
-            let first_free = region.start.offset(reserved_pages * PAGE_SIZE as u64);
+        for region in regions {
+            let has_bitmap = region.start == bitmap_start;
+            let used_pages = if has_bitmap { layout.page_count() } else { 0 };
             // SAFETY: the caller hands over the region, past the bitmap.
-            unsafe { allocator.free_range(first_free, region.end()) };
+            unsafe { allocator.add(region.without_first(used_pages)) };
         }
         Some(allocator)
+    }
+
+    /// Takes over the memory in `region`, in blocks as large as their alignment
+    /// allows.
+    ///
+    /// # Safety
+    /// The region must be in the memory that the allocator covers. Nothing else
+    /// may use it, and the allocator must not have it already.
+    pub unsafe fn add(&mut self, region: MemoryRegion) {
+        let mut block = region.start;
+        while block < region.end() {
+            let mut order = Order::PAGE;
+            while let Some(larger) = order.larger()
+                && block.is_aligned(larger.size_bytes())
+                && block.offset(larger.size_bytes()) <= region.end()
+            {
+                order = larger;
+            }
+            // SAFETY: the caller hands over the whole region.
+            unsafe { self.free(block, order) };
+            block = block.offset(order.size_bytes());
+        }
     }
 
     /// Takes a block of `order`, or returns `None` if there is none left.
@@ -246,14 +269,16 @@ impl BuddyAllocator {
             && let Some(merged_order) = block_order.larger()
         {
             let buddy = PhysAddr::new(block.as_u64() ^ block_order.size_bytes());
+            let free_buddy = self.block_at(buddy);
             // SAFETY: the bit was set and `block` was not free, so `buddy` is.
-            unsafe { self.free_lists[block_order.0].remove(buddy) };
+            unsafe { self.free_lists[block_order.0].remove(free_buddy) };
             block = block.min(buddy);
             block_order = merged_order;
         }
+        let free_block = self.block_at(block);
         // SAFETY: the caller hands over the block, and its merged buddies have
         // left their lists.
-        unsafe { self.free_lists[block_order.0].push(block) };
+        unsafe { self.free_lists[block_order.0].push(free_block) };
     }
 
     /// Number of pages that are not handed out.
@@ -262,32 +287,24 @@ impl BuddyAllocator {
         self.free_page_count
     }
 
-    /// Frees the frames from `start` up to `end`, in blocks as large as their
-    /// alignment allows.
-    ///
-    /// # Safety
-    /// As for [`new`](Self::new).
-    unsafe fn free_range(&mut self, start: PhysAddr, end: PhysAddr) {
-        let mut block = start;
-        while block < end {
-            let mut order = Order::PAGE;
-            while let Some(larger) = order.larger()
-                && block.is_aligned(larger.size_bytes())
-                && block.offset(larger.size_bytes()) <= end
-            {
-                order = larger;
-            }
-            // SAFETY: the caller hands over the whole range.
-            unsafe { self.free(block, order) };
-            block = block.offset(order.size_bytes());
-        }
+    /// Where the block at `addr` is mapped.
+    const fn block_at(&self, addr: PhysAddr) -> NonNull<FreeBlock> {
+        let block = self.memory_start.offset(addr.as_u64()).as_mut_ptr();
+        // SAFETY: memory is mapped behind an address that is not 0.
+        unsafe { NonNull::new_unchecked(block) }
+    }
+
+    /// The physical address of a mapped block.
+    fn address_of(&self, block: NonNull<FreeBlock>) -> PhysAddr {
+        PhysAddr::new(block.addr().get() as u64 - self.memory_start.as_u64())
     }
 
     /// Takes a free block of the smallest order that is at least `order`.
     fn take_smallest_block(&mut self, order: Order) -> Option<(PhysAddr, Order)> {
         let mut candidate = order;
         loop {
-            if let Some(addr) = self.free_lists[candidate.0].pop() {
+            if let Some(block) = self.free_lists[candidate.0].pop() {
+                let addr = self.address_of(block);
                 let _ = self.toggle_pair_bit(addr, candidate);
                 return Some((addr, candidate));
             }
@@ -301,8 +318,9 @@ impl BuddyAllocator {
     /// The block must be unused, and its buddy must not be free.
     unsafe fn add_free_block(&mut self, addr: PhysAddr, order: Order) {
         let _ = self.toggle_pair_bit(addr, order);
+        let block = self.block_at(addr);
         // SAFETY: the caller hands over the block.
-        unsafe { self.free_lists[order.0].push(addr) };
+        unsafe { self.free_lists[order.0].push(block) };
     }
 
     /// Records that a block became free or used. For one that became free,
@@ -321,12 +339,15 @@ impl BuddyAllocator {
 #[cfg(test)]
 mod tests {
     use std::alloc::{Layout, alloc};
-    use std::iter;
+    use std::iter::{self, once};
     use std::vec::Vec;
 
     use super::*;
 
     const LARGEST_PAGES: usize = Order::LARGEST.page_count();
+
+    /// How far the host's addresses are from the physical ones in these tests.
+    const MEMORY_START: VirtAddr = VirtAddr::new(3 * Order::LARGEST.size_bytes());
 
     /// Leaks page-aligned memory whose first page is a multiple of the largest
     /// block.
@@ -337,14 +358,19 @@ mod tests {
         let memory = unsafe { alloc(layout) };
         assert!(!memory.is_null());
         MemoryRegion {
-            start: PhysAddr::new(memory as u64),
+            start: PhysAddr::new(memory as u64 - MEMORY_START.as_u64()),
             page_count: page_count as u64,
         }
     }
 
-    fn allocator(regions: &[MemoryRegion]) -> BuddyAllocator {
+    /// An allocator for `covered`, of which it has `regions`.
+    fn allocator_with(covered: &MemoryRegion, regions: &[MemoryRegion]) -> BuddyAllocator {
         // SAFETY: the regions are leaked, so nothing else ever uses them.
-        unsafe { BuddyAllocator::new(regions) }.unwrap()
+        unsafe { BuddyAllocator::new(covered, MEMORY_START, regions.iter().copied()) }.unwrap()
+    }
+
+    fn allocator(region: &MemoryRegion) -> BuddyAllocator {
+        allocator_with(region, slice::from_ref(region))
     }
 
     fn free(allocator: &mut BuddyAllocator, addr: PhysAddr, order: Order) {
@@ -376,7 +402,7 @@ mod tests {
     #[test]
     fn reusing_a_page_leaves_its_used_buddy_alone() {
         let region = leak_region(LARGEST_PAGES);
-        let mut allocator = allocator(&[region]);
+        let mut allocator = allocator(&region);
         let pages = take_all_pages(&mut allocator);
         let page = region.start.offset(2 * PAGE_SIZE as u64);
         let buddy = region.start.offset(3 * PAGE_SIZE as u64);
@@ -392,7 +418,7 @@ mod tests {
 
     #[test]
     fn freed_pages_merge_into_the_largest_block() {
-        let mut allocator = allocator(&[leak_region(2 * LARGEST_PAGES)]);
+        let mut allocator = allocator(&leak_region(2 * LARGEST_PAGES));
         let free_at_start = allocator.free_page_count();
         for page in take_all_pages(&mut allocator) {
             free(&mut allocator, page, Order::PAGE);
@@ -403,7 +429,7 @@ mod tests {
 
     #[test]
     fn exhausted_memory_gives_none() {
-        let mut allocator = allocator(&[leak_region(8)]);
+        let mut allocator = allocator(&leak_region(8));
         assert_eq!(take_all_pages(&mut allocator).len(), 7);
         assert_eq!(allocator.free_page_count(), 0);
         assert_eq!(allocator.allocate(Order::PAGE), None);
@@ -411,19 +437,43 @@ mod tests {
 
     #[test]
     fn regions_too_small_for_the_bookkeeping_give_none() {
-        let page_at = |addr| MemoryRegion {
-            start: PhysAddr::new(addr),
-            page_count: 1,
+        let covered = MemoryRegion {
+            start: PhysAddr::new(0),
+            page_count: 1 << 18,
         };
-        // SAFETY: tracking 1 GiB takes several pages, so neither is touched.
-        let far_apart = unsafe { BuddyAllocator::new(&[page_at(0x1000), page_at(1 << 30)]) };
-        assert!(far_apart.is_none());
+        let page = MemoryRegion {
+            page_count: 1,
+            ..covered
+        };
+        // SAFETY: tracking 1 GiB takes several pages, so this one is not touched.
+        let allocator = unsafe { BuddyAllocator::new(&covered, MEMORY_START, once(page)) };
+        assert!(allocator.is_none());
+    }
+
+    #[test]
+    fn memory_added_later_merges_with_the_rest() {
+        let whole = leak_region(2 * LARGEST_PAGES);
+        let start = MemoryRegion {
+            page_count: 3,
+            ..whole
+        };
+        let mut allocator = allocator_with(&whole, &[start]);
+        assert_eq!(allocator.allocate(Order::LARGEST), None);
+
+        // SAFETY: the allocator has only the pages before these.
+        unsafe { allocator.add(whole.without_first(start.page_count)) };
+        assert_eq!(allocator.free_page_count(), 2 * LARGEST_PAGES - 1);
+        assert_eq!(
+            allocator.allocate(Order::LARGEST),
+            Some(whole.without_first(LARGEST_PAGES as u64).start)
+        );
+        assert_eq!(take_all_pages(&mut allocator).len(), LARGEST_PAGES - 1);
     }
 
     #[test]
     fn a_region_of_odd_length_is_used_to_its_last_page() {
         let region = leak_region(LARGEST_PAGES + 3);
-        let mut allocator = allocator(&[region]);
+        let mut allocator = allocator(&region);
         let pages = take_all_pages(&mut allocator);
         assert_eq!(pages.len(), LARGEST_PAGES + 2);
         let last_page = region
@@ -444,11 +494,8 @@ mod tests {
             page_count: gap_page,
             ..whole
         };
-        let after = MemoryRegion {
-            start: whole.start.offset((gap_page + 1) * PAGE_SIZE as u64),
-            page_count: whole.page_count - gap_page - 1,
-        };
-        let mut allocator = allocator(&[before, after]);
+        let after = whole.without_first(gap_page + 1);
+        let mut allocator = allocator_with(&whole, &[before, after]);
         for _ in 0..2 {
             let pages = take_all_pages(&mut allocator);
             assert!(!pages.contains(&before.end()));
@@ -475,7 +522,7 @@ mod tests {
         let region = leak_region(2 * LARGEST_PAGES + 77);
         let page_index =
             |addr: PhysAddr| (addr.as_u64() - region.start.as_u64()) as usize / PAGE_SIZE;
-        let mut allocator = allocator(&[region]);
+        let mut allocator = allocator(&region);
         let free_at_start = allocator.free_page_count();
         let mut is_held = std::vec![false; region.page_count as usize];
         let mut held: Vec<(PhysAddr, Order)> = Vec::new();

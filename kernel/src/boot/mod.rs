@@ -22,7 +22,6 @@ use crate::drivers::fb::FramebufferInfo;
 use crate::drivers::pci::PciAddress;
 use crate::drivers::{fb, pci, virtio};
 use crate::mm::addr::PhysAddr;
-use crate::mm::boot_info::BootMemoryInfo;
 use crate::mm::frame;
 use crate::{fs, println, process, sched};
 
@@ -44,13 +43,10 @@ struct Machine<Stage> {
 struct Firmware;
 
 /// The kernel has the memory to itself, and a heap.
-struct OwnMemory {
-    /// The first address past all memory.
-    memory_end: PhysAddr,
-}
+struct OwnMemory;
 
-/// The kernel reaches all memory, also that of devices.
-struct Mapped {
+/// The kernel also reaches the memory of devices.
+struct DevicesMapped {
     devices: Vec<PciAddress>,
 }
 
@@ -67,7 +63,7 @@ fn main() -> Status {
 fn start() -> Result<Infallible, BootError> {
     Machine::new()?
         .leave_firmware()?
-        .map_memory()?
+        .map_devices()?
         .start_devices()
         .run_first_program()
 }
@@ -87,38 +83,33 @@ impl Machine<Firmware> {
     fn leave_firmware(self) -> Result<Machine<OwnMemory>, BootError> {
         // SAFETY: nothing here refers to the firmware any more.
         let map = unsafe { exit_boot_services(MemoryType::LOADER_DATA) };
-        let memory = BootMemoryInfo::new(&map);
-        // SAFETY: the firmware is gone, and its map says what it still uses.
-        unsafe { frame::init(&memory) }
+        // SAFETY: the firmware's tables are still in use, and there are no tasks.
+        unsafe { paging::add_direct_map() };
+        // SAFETY: the firmware is gone, and the direct map was just added.
+        unsafe { frame::init(&map) }
             .map_err(|errno| BootError::Kernel("manage the memory", errno))?;
         println!(
             "[boot] {} pages of memory are free",
             frame::free_page_count()
         );
-        Ok(self.with_stage(OwnMemory {
-            memory_end: memory.end,
-        }))
+        Ok(self.with_stage(OwnMemory))
     }
 }
 
 impl Machine<OwnMemory> {
     /// The firmware may have put the memory of devices behind all other.
-    fn map_memory(self) -> Result<Machine<Mapped>, BootError> {
+    fn map_devices(self) -> Result<Machine<DevicesMapped>, BootError> {
         let devices = pci::scan();
         let framebuffer_end = self.framebuffer.as_ref().map(FramebufferInfo::end);
-        let end = self
-            .stage
-            .memory_end
-            .max(pci::memory_end(&devices))
-            .max(framebuffer_end.unwrap_or(PhysAddr::new(0)));
-        // SAFETY: this stage still has the firmware's tables, and no tasks.
-        unsafe { paging::init(end) }
-            .map_err(|error| BootError::Kernel("map the memory", Errno::from(error)))?;
-        Ok(self.with_stage(Mapped { devices }))
+        let end = pci::memory_end(&devices).max(framebuffer_end.unwrap_or(PhysAddr::new(0)));
+        // SAFETY: there are no tasks at this stage.
+        unsafe { paging::extend_direct_map(end) }
+            .map_err(|error| BootError::Kernel("map the devices", Errno::from(error)))?;
+        Ok(self.with_stage(DevicesMapped { devices }))
     }
 }
 
-impl Machine<Mapped> {
+impl Machine<DevicesMapped> {
     fn start_devices(self) -> Machine<Running> {
         init_interrupts();
         virtio::init(&self.stage.devices);

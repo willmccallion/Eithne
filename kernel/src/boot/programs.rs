@@ -85,7 +85,7 @@ impl BootProgram {
     }
 
     /// What the file holds.
-    pub fn contents(&self) -> &[u8] {
+    pub const fn contents(&self) -> &[u8] {
         // SAFETY: the file was read to this memory, which is never freed.
         unsafe { slice::from_raw_parts(phys_to_virt(self.start).as_ptr(), self.size_bytes) }
     }

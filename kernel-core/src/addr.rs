@@ -132,23 +132,65 @@ pub struct MemoryRegion {
 }
 
 impl MemoryRegion {
-    /// A region without any frames.
-    pub const EMPTY: Self = Self {
-        start: PhysAddr::new(0),
-        page_count: 0,
-    };
+    /// The frames from `start` up to `end`. There are none if `end` does not
+    /// come after `start`.
+    #[must_use]
+    pub const fn between(start: PhysAddr, end: PhysAddr) -> Self {
+        Self {
+            start,
+            page_count: end.as_u64().saturating_sub(start.as_u64()) / PAGE_SIZE as u64,
+        }
+    }
 
     /// The first byte after the region.
     #[must_use]
     pub const fn end(&self) -> PhysAddr {
         self.start.offset(self.page_count * PAGE_SIZE as u64)
     }
+
+    /// The frames that are in both regions.
+    #[must_use]
+    pub fn overlap(&self, other: &Self) -> Self {
+        Self::between(self.start.max(other.start), self.end().min(other.end()))
+    }
+
+    /// The region without its first `page_count` frames.
+    #[must_use]
+    pub const fn without_first(&self, page_count: u64) -> Self {
+        Self::between(self.start.offset(page_count * PAGE_SIZE as u64), self.end())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{VirtAddr, pages};
+    use super::{MemoryRegion, PhysAddr, VirtAddr, pages};
     use std::vec::Vec;
+
+    const fn region(start: u64, end: u64) -> MemoryRegion {
+        MemoryRegion::between(PhysAddr::new(start), PhysAddr::new(end))
+    }
+
+    #[test]
+    fn regions_overlap_in_the_frames_that_both_have() {
+        let middle = region(0x3000, 0x6000);
+        assert_eq!(
+            region(0x1000, 0x4000).overlap(&middle),
+            region(0x3000, 0x4000)
+        );
+        assert_eq!(
+            region(0x5000, 0x9000).overlap(&middle),
+            region(0x5000, 0x6000)
+        );
+        assert_eq!(region(0x1000, 0x9000).overlap(&middle), middle);
+    }
+
+    #[test]
+    fn regions_apart_from_each_other_have_no_overlap() {
+        let low = region(0x1000, 0x2000);
+        let high = region(0x4000, 0x5000);
+        assert_eq!(low.overlap(&high).page_count, 0);
+        assert_eq!(high.overlap(&low).page_count, 0);
+    }
 
     fn page_starts(start: u64, end: u64) -> Vec<u64> {
         pages(VirtAddr::new(start), VirtAddr::new(end))

@@ -1,0 +1,14 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+description = "Builds eithne, boots it in QEMU and checks it"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/willmccallion/eithne"
+readme = "../README.md"
+keywords = ["kernel", "qemu", "build"]
+categories = ["development-tools::build-utils"]
+publish = false
+
+[lints]
+workspace = true

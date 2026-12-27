@@ -2,6 +2,8 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
+use xtask::TaskError;
+
 /// Why a boot test could not go on.
 pub enum BootError {
     /// Something on the host is missing or failed.
@@ -11,6 +13,8 @@ pub enum BootError {
         /// Why it failed.
         source: io::Error,
     },
+    /// The machine could not be set up.
+    Setup(TaskError),
     /// The kernel panicked.
     Panicked {
         /// Everything the machine printed.
@@ -36,6 +40,7 @@ impl fmt::Display for BootError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Host { attempt, source } => write!(f, "could not {attempt}: {source}"),
+            Self::Setup(error) => write!(f, "could not set up the machine: {error}"),
             Self::Panicked { transcript } => {
                 write!(f, "the kernel panicked; it printed:\n{transcript}")
             }

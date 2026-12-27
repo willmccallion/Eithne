@@ -114,10 +114,11 @@ Each task gets a **64 KiB kernel stack** allocated from the buddy allocator.
 **Requirements:** Rust nightly (pinned via `rust-toolchain.toml`) · QEMU · OVMF (`edk2-ovmf`)
 
 ```bash
-nix develop      # enter a shell with everything above
-make run         # build, then boot in QEMU with the console in this terminal
-make check       # check formatting, lints, host tests and the kernel's size
-make boot-test   # boot in QEMU, run the self-test and type into the shell
+direnv allow                      # load everything above (or `nix develop`)
+cargo run --release               # build, then boot in QEMU with the console in this terminal
+cargo run --release -- window     # the same, with a window for the screen
+cargo run --release -- check      # check formatting, lints, host tests and the kernel's size
+cargo run --release -- boot-test  # boot in QEMU, run the self-test and type into the shell
 ```
 
-Press `Ctrl-B X` to exit QEMU.
+To quit QEMU, press Ctrl-B, let go, then press X. In tmux with its default prefix, press Ctrl-B twice, then X.

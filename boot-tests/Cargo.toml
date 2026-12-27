@@ -10,5 +10,8 @@ keywords = ["kernel", "qemu", "testing"]
 categories = ["development-tools::testing"]
 publish = false
 
+[dependencies]
+xtask = { path = "../xtask" }
+
 [lints]
 workspace = true

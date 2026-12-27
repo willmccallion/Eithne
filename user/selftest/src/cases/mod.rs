@@ -1,6 +1,7 @@
 //! The test cases, grouped by the part of the kernel they exercise.
 
 mod addresses;
+mod cpu;
 mod files;
 mod memory;
 mod pipes;
@@ -25,6 +26,7 @@ use cases;
 
 pub const SUITES: &[&[Case]] = &[
     addresses::CASES,
+    cpu::CASES,
     files::CASES,
     memory::CASES,
     pipes::CASES,

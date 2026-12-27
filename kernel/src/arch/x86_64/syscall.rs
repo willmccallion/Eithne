@@ -40,10 +40,16 @@ const MSR_EFER: u32 = 0xC000_0080;
 // EFER.SCE bit — enables SYSCALL/SYSRET
 const EFER_SCE: u64 = 1 << 0;
 
-// RFLAGS bits to mask on syscall entry (IF=1<<9, DF=1<<10, TF=1<<8)
-// We clear IF so we enter the handler with interrupts disabled, then
-// re-enable them in the Rust dispatcher after saving state.
-const SFMASK: u64 = (1 << 9) | (1 << 10) | (1 << 8);
+const RFLAGS_TRAP: u64 = 1 << 8;
+const RFLAGS_INTERRUPTS: u64 = 1 << 9;
+const RFLAGS_DIRECTION: u64 = 1 << 10;
+const RFLAGS_NESTED_TASK: u64 = 1 << 14;
+
+/// The RFLAGS bits that SYSCALL clears. Interrupts stay off until the program's
+/// registers are saved. The others are flags that a program can set and that
+/// would break the kernel: `iretq` faults with the nested task flag, copies run
+/// backwards with the direction flag.
+const SFMASK: u64 = RFLAGS_TRAP | RFLAGS_INTERRUPTS | RFLAGS_DIRECTION | RFLAGS_NESTED_TASK;
 
 /// Read a model-specific register.
 #[inline]

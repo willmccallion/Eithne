@@ -183,6 +183,8 @@ global_asm!(
     "push r13",
     "push r14",
     "push r15",
+    // Unlike the other flags, the CPU keeps the interrupted program's DF.
+    "cld",
     // RCX = &InterruptFrame (first MS ABI arg)
     "mov rcx, rsp",
     // Call the Rust interrupt dispatcher

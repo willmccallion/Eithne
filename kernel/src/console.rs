@@ -6,7 +6,7 @@ use abi::{Errno, Signal};
 use kernel_core::input::Input;
 
 use crate::arch::serial;
-use crate::drivers::fb::console::fb_write;
+use crate::drivers::fb;
 use crate::drivers::serial::read as read_typed;
 use crate::process::signal::signal_current;
 
@@ -36,7 +36,7 @@ pub fn read(target: &mut [u8]) -> Result<usize, Errno> {
 /// Write text to the serial port and the screen.
 pub fn write(text: &[u8]) {
     serial::write(text);
-    fb_write(text);
+    fb::write(text);
 }
 
 /// Prints formatted text to the console.

@@ -34,6 +34,23 @@ pub fn save_boot_mappings() {
     });
 }
 
+/// The top-level page table with only the kernel's mappings, which kernel
+/// threads run on.
+#[allow(clippy::expect_used)] // Boot-time invariant: save_boot_mappings() comes before any task.
+pub fn kernel_cr3() -> PhysAddr {
+    *BOOT_CR3.get().expect("save_boot_mappings() not called")
+}
+
+/// Make the CPU translate addresses through the top-level table at `cr3`.
+///
+/// # Safety
+/// The table must map the kernel the way `kernel_cr3` does, and stay allocated
+/// until another one is loaded.
+pub unsafe fn load_page_tables(cr3: PhysAddr) {
+    // SAFETY: the caller guarantees that the kernel stays mapped.
+    unsafe { asm!("mov cr3, {}", in(reg) cr3.as_u64(), options(nostack, preserves_flags)) };
+}
+
 /// x86_64 page table entry flag bits.
 #[allow(dead_code)]
 mod flags {
@@ -181,16 +198,12 @@ impl KernelAddressSpace {
     /// User pages must be mapped into regions that don't overlap with
     /// existing kernel/UEFI mappings — use `find_free_user_base()` to pick
     /// a safe virtual address range.
-    #[allow(clippy::expect_used)] // Boot-time invariant: save_boot_mappings() must be called first.
     pub fn new_with_kernel_mappings() -> Result<Self, crate::mm::traits::MapError> {
         let new = Self::new().ok_or(crate::mm::traits::MapError::FrameAllocationFailed)?;
 
         // Use the boot-time PML4 snapshot so we get kernel + UEFI identity
         // mappings but never leak user-space entries from the running process.
-        let boot_cr3 = BOOT_CR3
-            .get()
-            .expect("save_boot_mappings() not called before new_with_kernel_mappings()");
-        let boot_pml4 = unsafe { &*(phys_to_virt(*boot_cr3).as_ptr::<PageTable>()) };
+        let boot_pml4 = unsafe { &*(phys_to_virt(kernel_cr3()).as_ptr::<PageTable>()) };
         let new_pml4 = unsafe { &mut *(phys_to_virt(new.cr3).as_mut_ptr::<PageTable>()) };
 
         for i in 0..512 {
@@ -213,24 +226,6 @@ impl KernelAddressSpace {
             }
         }
         None
-    }
-
-    /// Build an address space from the currently active CR3 value.
-    ///
-    /// Used to wrap UEFI's existing page tables so we can extend them before
-    /// switching to our own mapping.
-    ///
-    /// # Safety
-    /// The current CR3 must point to a valid 4-level page table hierarchy.
-    pub unsafe fn from_current_cr3() -> Self {
-        let cr3: u64;
-        unsafe {
-            asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
-        }
-        // Bits 0-11 of CR3 are flags (PCID, PWT, PCD); the address is 12-aligned.
-        Self {
-            cr3: PhysAddr::new(cr3 & flags::ADDR_MASK),
-        }
     }
 
     /// Physical address of the PML4 table.

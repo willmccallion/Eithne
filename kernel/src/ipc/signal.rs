@@ -4,9 +4,8 @@
 //! SIGCHLD. Provides per-task pending/blocked masks, custom handlers via
 //! sigaction, and signal delivery on return to user space.
 
-extern crate alloc;
-
 use crate::sched::traits::TaskId;
+use crate::sched::{exit_current, with_current_task};
 
 pub const SIGINT: u8 = 2;
 pub const SIGKILL: u8 = 9;
@@ -62,8 +61,6 @@ pub struct SignalState {
     pub blocked: u32,
     /// Disposition for each signal number (indexed 0..NSIG, index 0 unused).
     pub actions: [SigAction; NSIG],
-    /// Signal mask to restore after the current handler returns (sigreturn).
-    pub saved_mask: u32,
 }
 
 impl SignalState {
@@ -73,7 +70,6 @@ impl SignalState {
             pending: 0,
             blocked: 0,
             actions: [SigAction::Default; NSIG],
-            saved_mask: 0,
         }
     }
 
@@ -101,6 +97,31 @@ impl SignalState {
         } else {
             Some(d.trailing_zeros() as u8)
         }
+    }
+
+    /// Take the next deliverable signal, dropping ignored ones on the way.
+    /// A signal with a handler is blocked until that handler returns.
+    fn take_next_delivery(&mut self) -> Option<Delivery> {
+        while let Some(sig) = self.next_deliverable() {
+            let bit = Self::sig_bit(sig);
+            self.pending &= !bit;
+            match self.actions[sig as usize] {
+                SigAction::Handler(handler) => {
+                    let old_mask = self.blocked;
+                    self.blocked |= bit;
+                    return Some(Delivery::Handle(DeliverInfo {
+                        sig,
+                        handler,
+                        old_mask,
+                    }));
+                }
+                SigAction::Default if default_action(sig) == DefaultAction::Terminate => {
+                    return Some(Delivery::Terminate(sig as i32 & WAIT_STATUS_SIGNAL_MASK));
+                }
+                SigAction::Default | SigAction::Ignore => {}
+            }
+        }
+        None
     }
 
     /// Returns true if there are any deliverable pending signals.
@@ -224,132 +245,32 @@ struct DeliverInfo {
     old_mask: u32,
 }
 
-/// Result from checking a signal's disposition under the scheduler lock.
-enum SignalDisposition {
-    /// No deliverable signals.
-    None,
-    /// Signal was ignored or had ignore-by-default (SIGCHLD). Check again.
-    Ignored,
-    /// Signal has default-terminate action. Fds have been drained (returned).
-    Terminate(alloc::vec::Vec<crate::sched::fd::FdKind>),
-    /// Signal has a custom handler — deliver via SigFrame.
-    Handler(DeliverInfo),
+/// What a task has to do about a signal it does not ignore.
+enum Delivery {
+    /// End with this wait status.
+    Terminate(i32),
+    /// Run its handler, via a SigFrame.
+    Handle(DeliverInfo),
 }
 
-/// Check the current task for pending signals and deliver one if possible.
+/// Deliver the current task's next pending signal, if it has one.
 ///
 /// `frame` must be one that returns to user mode. This is called on both ways
 /// back there: the end of `syscall_dispatch`, and `sched_iretq_exit`.
 ///
-/// If a signal has a custom handler: pushes a SigFrame on the user stack,
-/// rewrites the frame to jump to the handler, and returns.
-///
-/// If a signal has a default-terminate action: kills the current task.
-///
-/// If a signal is ignored or is SIGCHLD with default action: clears it.
-///
-/// This function acquires and releases the scheduler lock internally.
+/// The frame is rewritten to run the signal's handler, or the task ends here
+/// if that is the signal's default action.
 pub extern "C" fn deliver_pending_signal(frame: &mut crate::arch::x86_64::syscall::SyscallFrame) {
-    loop {
-        // Under scheduler lock: find the next deliverable signal and determine disposition.
-        let disposition = crate::sched::with_scheduler(|guard| {
-            // First pass: read signal info from current task.
-            let (sig, action) = {
-                let Some(task) = guard.current_task_mut() else {
-                    return SignalDisposition::None;
-                };
-                let Some(sig_state) = task.signals.as_mut() else {
-                    return SignalDisposition::None;
-                };
-                let Some(sig) = sig_state.next_deliverable() else {
-                    return SignalDisposition::None;
-                };
-                let bit = SignalState::sig_bit(sig);
-                sig_state.pending &= !bit;
-                let action = sig_state.actions[sig as usize];
-
-                // For Handler: update mask now while we have the borrow.
-                if let SigAction::Handler(_) = action {
-                    let old_mask = sig_state.blocked;
-                    sig_state.saved_mask = old_mask;
-                    sig_state.blocked |= bit;
-                }
-
-                (sig, action)
-            };
-            // task borrow dropped here.
-
-            match action {
-                SigAction::Ignore => SignalDisposition::Ignored,
-                SigAction::Default => {
-                    match default_action(sig) {
-                        DefaultAction::Ignore => SignalDisposition::Ignored,
-                        DefaultAction::Terminate => {
-                            let status = sig as i32 & WAIT_STATUS_SIGNAL_MASK;
-
-                            // Drain fds (re-borrow current task).
-                            let fds = guard
-                                .current_task_mut()
-                                .and_then(|t| t.fd_table.as_mut())
-                                .map_or_else(
-                                    alloc::vec::Vec::new,
-                                    crate::sched::fd::FdTable::drain_all,
-                                );
-
-                            guard.kill_current_with_status(status);
-
-                            if let Some(my_id) = guard.current_id() {
-                                guard.reparent_children(my_id, crate::sched::traits::TaskId(2));
-                            }
-                            if let Some(parent_id) = guard.current_parent() {
-                                let _ = guard.wake_task(parent_id);
-                            }
-
-                            SignalDisposition::Terminate(fds)
-                        }
-                    }
-                }
-                SigAction::Handler(addr) => {
-                    // Mask was already updated above.
-                    let old_mask = guard
-                        .current_task_mut()
-                        .and_then(|t| t.signals.as_ref())
-                        .map_or(0, |s| s.saved_mask);
-                    SignalDisposition::Handler(DeliverInfo {
-                        sig,
-                        handler: addr,
-                        old_mask,
-                    })
-                }
-            }
-        });
-
-        match disposition {
-            Some(SignalDisposition::None) | None => return,
-            Some(SignalDisposition::Ignored) => {}
-            Some(SignalDisposition::Terminate(fds)) => {
-                // Close fds outside the scheduler lock.
-                for kind in fds {
-                    match kind {
-                        crate::sched::fd::FdKind::Pipe(h) => {
-                            crate::ipc::pipe::pipe_close(h);
-                        }
-                        crate::sched::fd::FdKind::Vfs(h) => {
-                            let _ = crate::fs::vfs::close(h);
-                        }
-                    }
-                }
-                // Yield — this task is Dead, won't be scheduled again.
-                crate::sched::yield_cpu();
-                loop {
-                    crate::arch::halt_once();
-                }
-            }
-            Some(SignalDisposition::Handler(info)) => {
-                push_sigframe(frame, &info);
-                return;
-            }
-        }
+    let delivery = with_current_task(|task| {
+        Ok(task
+            .signals
+            .as_mut()
+            .and_then(SignalState::take_next_delivery))
+    });
+    match delivery {
+        Ok(Some(Delivery::Terminate(wait_status))) => exit_current(wait_status),
+        Ok(Some(Delivery::Handle(info))) => push_sigframe(frame, &info),
+        Ok(None) | Err(_) => {}
     }
 }
 

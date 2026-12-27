@@ -15,6 +15,7 @@ use core::arch::global_asm;
 use abi::{Errno, OpenFlags, Syscall, SyscallResult, encode_result};
 
 use super::gdt::{KERNEL_CS, SYSRET_SELECTOR_BASE, USER_CS, USER_DS};
+use super::paging::load_page_tables;
 use crate::ipc::signal::{deliver_pending_signal, do_sigreturn};
 use crate::syscall::dispatch::{copy_path_from_user, dispatch};
 
@@ -371,7 +372,6 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
         aspace: Some(child_aspace),
         fd_table: Some(child_fdt),
         parent: Some(parent_id),
-        exit_code: None,
         signals: child_signals,
         cwd: child_cwd,
         brk: child_brk,
@@ -509,7 +509,8 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
             alloc::vec::Vec::new()
         };
 
-        // Replace address space (old one is dropped, freeing pages).
+        // SAFETY: the task owns the tables from here on, and they map the kernel.
+        unsafe { load_page_tables(loaded.aspace.cr3()) };
         task.aspace = Some(loaded.aspace);
 
         // Set the new program break.
@@ -537,17 +538,6 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
             crate::sched::fd::FdKind::Pipe(h) => {
                 crate::ipc::pipe::pipe_close(h);
             }
-        }
-    }
-
-    // Activate the new address space.
-    let new_cr3 = crate::sched::with_current_task(|task| {
-        Ok(task.aspace.as_ref().map_or(0, |a| a.cr3().as_u64()))
-    })
-    .unwrap_or(0);
-    if new_cr3 != 0 {
-        unsafe {
-            core::arch::asm!("mov cr3, {}", in(reg) new_cr3, options(nomem, nostack));
         }
     }
 

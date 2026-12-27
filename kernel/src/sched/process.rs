@@ -26,8 +26,6 @@ pub struct Task {
     pub fd_table: Option<super::fd::FdTable>,
     /// Parent task ID (None for the init process and kernel threads).
     pub parent: Option<TaskId>,
-    /// Exit code set by sys_exit; used to build wait status.
-    pub exit_code: Option<i32>,
     /// Per-task signal state. None for kernel threads.
     pub signals: Option<crate::ipc::signal::SignalState>,
     /// Current working directory. None for kernel threads.
@@ -50,7 +48,6 @@ impl Task {
             aspace: None,
             fd_table: None,
             parent: None,
-            exit_code: None,
             signals: None,
             cwd: None,
             brk: 0,

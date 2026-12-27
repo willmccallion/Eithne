@@ -4,11 +4,18 @@ use alloc::vec::Vec;
 
 use abi::Errno;
 
+use crate::arch::x86_64::KernelAddressSpace;
+use crate::arch::x86_64::paging::kernel_cr3;
+use crate::ipc::signal::{SIGCHLD, send_signal_locked};
+use crate::mm::PhysAddr;
+
 use super::process::{Task, TaskState};
 use super::traits::{Scheduler, TaskId};
 
-/// Lightweight zombie record: task resources have been freed, only the exit
-/// status is kept until the parent calls waitpid.
+/// The first user process. Children whose parent ends are handed to it.
+const INIT_TASK_ID: TaskId = TaskId(2);
+
+/// What is kept of an ended task until its parent calls waitpid.
 struct Zombie {
     id: TaskId,
     parent: TaskId,
@@ -24,6 +31,9 @@ pub struct RoundRobinScheduler {
     boot_rsp: u64,
     /// Dead tasks awaiting waitpid from their parent.
     zombies: Vec<Zombie>,
+    /// The task that ended last. The CPU uses its stack and page tables until
+    /// the switch away from it, so it is freed at the switch after that.
+    ended: Option<Task>,
 }
 
 const TIMESLICE: usize = 2;
@@ -36,8 +46,8 @@ pub struct PendingSwitch {
     pub new_rsp: u64,
     /// Incoming task's kernel stack top (for SYSCALL_KSTACK_TOP).
     pub new_kstack_top: u64,
-    /// Incoming task's page-table CR3 (0 = keep current / kernel thread).
-    pub new_cr3: u64,
+    /// Incoming task's top-level page table.
+    pub new_cr3: PhysAddr,
 }
 
 // SAFETY: old_rsp_ptr points into a Task in the VecDeque heap or boot_rsp.
@@ -52,6 +62,7 @@ impl RoundRobinScheduler {
             next_id: 1,
             boot_rsp: 0,
             zombies: Vec::new(),
+            ended: None,
         }
     }
 
@@ -59,14 +70,6 @@ impl RoundRobinScheduler {
         let id = TaskId(self.next_id);
         self.next_id += 1;
         id
-    }
-
-    const fn task_cr3(task: &Task) -> u64 {
-        #[cfg(target_arch = "x86_64")]
-        if let Some(ref aspace) = task.aspace {
-            return aspace.cr3().as_u64();
-        }
-        0
     }
 
     /// Pop the first `Ready` task from the queue, skipping any `Blocked` tasks.
@@ -83,24 +86,21 @@ impl RoundRobinScheduler {
     /// The CPU still runs the previous task then, so interrupts must stay off
     /// until the caller has acted on the returned switch.
     pub fn switch_to_next(&mut self) -> Option<PendingSwitch> {
+        self.ended = None;
+
         let mut next = self.pop_next_ready()?;
         next.state = TaskState::Running;
         self.ticks_remaining = TIMESLICE;
         let new_rsp = next.saved_rsp;
         let new_kstack_top = next.stack.top().as_u64();
-        let new_cr3 = Self::task_cr3(&next);
+        let new_cr3 = next
+            .aspace
+            .as_ref()
+            .map_or_else(kernel_cr3, KernelAddressSpace::cr3);
 
         let old_rsp_ptr: *mut u64 = if let Some(mut prev) = self.current.take() {
             if prev.state == TaskState::Dead {
-                // Convert to zombie before dropping resources.
-                let id = prev.id;
-                let parent = prev.parent.unwrap_or(TaskId(0));
-                let status = prev.exit_code.unwrap_or(0);
-                prev.aspace = None;
-                prev.fd_table = None;
-                self.zombies.push(Zombie { id, parent, status });
-                drop(prev);
-                &mut self.boot_rsp as *mut u64
+                &mut self.ended.insert(prev).saved_rsp as *mut u64
             } else {
                 if prev.state == TaskState::Running {
                     prev.state = TaskState::Ready;
@@ -153,16 +153,20 @@ impl RoundRobinScheduler {
         self.current.as_ref().map(|t| t.id)
     }
 
-    /// Parent TaskId of the currently running task.
-    pub fn current_parent(&self) -> Option<TaskId> {
-        self.current.as_ref().and_then(|t| t.parent)
-    }
+    /// Mark the current task as Dead, hand its children to init and leave
+    /// `status` for its parent.
+    pub fn end_current(&mut self, status: i32) {
+        let Some(task) = self.current.as_mut() else {
+            return;
+        };
+        task.state = TaskState::Dead;
+        let (id, parent) = (task.id, task.parent);
+        self.reparent_children(id, INIT_TASK_ID);
 
-    /// Mark the current task as Dead with the given wait status.
-    pub const fn kill_current_with_status(&mut self, status: i32) {
-        if let Some(ref mut cur) = self.current {
-            cur.state = TaskState::Dead;
-            cur.exit_code = Some(status);
+        if let Some(parent) = parent {
+            self.zombies.push(Zombie { id, parent, status });
+            let _ = send_signal_locked(self, parent, SIGCHLD);
+            let _ = self.wake_task(parent);
         }
     }
 
@@ -225,7 +229,7 @@ impl RoundRobinScheduler {
     }
 
     /// Reparent all children (alive + zombie) of `old_parent` to `new_parent`.
-    pub fn reparent_children(&mut self, old_parent: TaskId, new_parent: TaskId) {
+    fn reparent_children(&mut self, old_parent: TaskId, new_parent: TaskId) {
         for task in &mut self.queue {
             if task.parent == Some(old_parent) {
                 task.parent = Some(new_parent);

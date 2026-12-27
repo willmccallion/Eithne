@@ -1,23 +1,13 @@
-//! Console I/O helpers for user-space programs.
+//! Printing text.
 
 use core::ffi::CStr;
 use core::fmt;
 
 use abi::Errno;
 
-use crate::file::{self, STDERR, write_all};
-use crate::syscall::sys_write;
+use crate::file::{STDERR, STDOUT, write_all};
 
-/// Maximum line length for command input buffers.
-pub const LINE_MAX: usize = 256;
-/// File descriptor for standard output.
-pub const STDOUT: usize = 1;
-/// File descriptor for standard input.
-pub const STDIN: usize = 0;
-
-// ANSI escape helpers
-
-/// Reset all terminal attributes.
+/// Plain text again.
 pub const CLR_RESET: &str = "\x1b[0m";
 /// Bold text.
 pub const CLR_BOLD: &str = "\x1b[1m";
@@ -30,22 +20,14 @@ pub const CLR_BLUE: &str = "\x1b[1;34m";
 /// Bold cyan text.
 pub const CLR_CYAN: &str = "\x1b[1;36m";
 
-/// Known command names for tab completion (must be sorted).
-pub const COMMANDS: &[&[u8]] = &[
-    b"cat", b"cd", b"clear", b"echo", b"exit", b"help", b"kill", b"ls", b"mkdir", b"pwd", b"rm",
-    b"stat", b"write",
-];
-
-/// Standard output as a [`fmt::Write`] target.
+/// Standard output for `write!`. The functions here do without it, because the
+/// code for formatting is larger than most programs.
 #[derive(Debug)]
 pub struct Stdout;
 
 impl fmt::Write for Stdout {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        if sys_write(STDOUT, text.as_bytes()) < 0 {
-            return Err(fmt::Error);
-        }
-        Ok(())
+        write_all(STDOUT, text.as_bytes()).map_err(|_| fmt::Error)
     }
 }
 
@@ -57,7 +39,7 @@ pub fn print(text: &str) {
 /// Prints bytes to standard output.
 pub fn print_bytes(bytes: &[u8]) {
     // There is nowhere to report that the output is gone.
-    let _ = write_all(file::STDOUT, bytes);
+    let _ = write_all(STDOUT, bytes);
 }
 
 /// Prints text and ends the line.
@@ -96,26 +78,4 @@ pub fn report(program: &str, subject: &CStr, errno: Errno) {
         // There is nowhere to report that this failed too.
         let _ = write_all(STDERR, part);
     }
-}
-
-/// Print a signed integer in decimal.
-pub fn print_isize(v: isize) {
-    if v < 0 {
-        print("-");
-        print_num(-(v as i64) as u64);
-    } else {
-        print_num(v as u64);
-    }
-}
-
-/// Print a colored error message with errno value.
-pub fn print_error(msg: &str, errno: isize) {
-    print(CLR_RED);
-    print("error");
-    print(CLR_RESET);
-    print(": ");
-    print(msg);
-    print(": errno ");
-    print_isize(errno);
-    print("\n");
 }

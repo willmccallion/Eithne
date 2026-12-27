@@ -19,13 +19,12 @@ use kernel_core::signal::SignalState;
 use super::gdt::{KERNEL_CS, SYSRET_SELECTOR_BASE, USER_CS, USER_DS, set_rsp0};
 use super::paging::load_page_tables;
 use crate::fs::vfs;
-use crate::ipc::pipe::pipe_close;
 use crate::ipc::signal::{deliver_pending_signal, return_from_handler};
 use crate::loader::{self, LoadedProgram};
 use crate::mm::layout::USER_SPACE_END;
 use crate::mm::user_memory::{UserPtr, read_c_string};
 use crate::sched::context::{InterruptFrame, TaskStack};
-use crate::sched::fd::{FdKind, FdTable};
+use crate::sched::fd::FdTable;
 use crate::sched::process::{Task, TaskState};
 use crate::syscall::dispatch::{copy_and_resolve_path, dispatch};
 use crate::{println, sched};
@@ -456,40 +455,16 @@ fn exec(frame: &mut SyscallFrame) -> SyscallResult {
 
 /// Give the current task the memory of a new program.
 fn switch_program(program: LoadedProgram) -> Result<(), Errno> {
-    // Close close-on-exec FDs and swap address space.
-    // Extract cloexec FdKinds under the scheduler lock, then close them
-    // outside to avoid lock ordering issues (pipe_close may wake tasks).
-    let cloexec_fds = sched::with_current_task(|task| {
-        let fds = if let Some(ref mut fdt) = task.fd_table {
-            fdt.close_cloexec()
-        } else {
-            Vec::new()
-        };
-
+    sched::with_current_task(|task| {
         // SAFETY: the task owns the tables from here on, and they map the kernel.
         unsafe { load_page_tables(program.memory.cr3()) };
         task.aspace = Some(program.memory);
-
         task.heap = Some(program.heap);
-
         if let Some(signals) = task.signals.as_mut() {
             signals.forget_handlers();
         }
-
-        Ok(fds)
-    })?;
-    // Scheduler lock dropped — safe to close pipes/VFS handles.
-    for kind in cloexec_fds {
-        match kind {
-            FdKind::Vfs(h) => {
-                let _ = vfs::close(h);
-            }
-            FdKind::Pipe(h) => {
-                pipe_close(h);
-            }
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The contents of the file at `path`.

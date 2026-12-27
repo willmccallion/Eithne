@@ -12,9 +12,9 @@ use core::ptr;
 use abi::Errno;
 
 use super::page_table::{Entry, EntryFlags, Level, PageTable, Pd, Pdpt, Pml4, Pt, entries_below};
-use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt, use_direct_map};
+use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
 use crate::mm::frame;
-use crate::mm::layout::{KERNEL_VIRT_BASE, USER_SPACE_END};
+use crate::mm::layout::{DIRECT_MAP_START, USER_SPACE_END};
 
 /// The flags that every page of a program has.
 const USER_PAGE: EntryFlags = EntryFlags::PRESENT.with(EntryFlags::USER);
@@ -64,19 +64,46 @@ impl From<MapError> for Errno {
     }
 }
 
-/// The top-level table that holds only the kernel's mappings. The kernel is
-/// mapped where it is physically, so this is a frame like any other.
-struct KernelTable(UnsafeCell<PageTable<Pml4>>);
+/// How far the direct map goes from the start. A table of its own covers this
+/// much, so it needs no memory that the kernel would have to find first.
+pub const INITIAL_MAP_END: PhysAddr = PhysAddr::new(1 << Pml4::INDEX_SHIFT);
 
-// SAFETY: only `init` changes the table, before there are any tasks.
-unsafe impl Sync for KernelTable {}
+/// The flags of entries that lead to the kernel's tables.
+const KERNEL_TABLES: EntryFlags = EntryFlags::PRESENT.with(EntryFlags::WRITABLE);
 
-static KERNEL_TABLE: KernelTable = KernelTable(UnsafeCell::new(PageTable::EMPTY));
+/// The flags of what the direct map consists of, which is pages of 1 GiB.
+const DIRECT_MAP: EntryFlags = KERNEL_TABLES
+    .with(EntryFlags::HUGE)
+    .with(EntryFlags::GLOBAL)
+    .with(EntryFlags::NO_EXECUTE);
+
+/// A table in the kernel's image. That is mapped where it is physically, so
+/// this is a frame like any other.
+struct ImageTable<L>(UnsafeCell<PageTable<L>>);
+
+// SAFETY: only the boot code changes these tables, before there are any tasks.
+unsafe impl<L> Sync for ImageTable<L> {}
+
+impl<L: Level> ImageTable<L> {
+    const fn new() -> Self {
+        Self(UnsafeCell::new(PageTable::EMPTY))
+    }
+
+    fn address(&self) -> PhysAddr {
+        PhysAddr::new(self.0.get().expose_provenance() as u64)
+    }
+}
+
+/// The top-level table that holds only the kernel's mappings.
+static KERNEL_TABLE: ImageTable<Pml4> = ImageTable::new();
+
+/// The direct map up to `INITIAL_MAP_END`.
+static DIRECT_MAP_TABLE: ImageTable<Pdpt> = ImageTable::new();
 
 /// The top-level page table with only the kernel's mappings, which the idle
 /// loop runs on.
 pub fn kernel_cr3() -> PhysAddr {
-    PhysAddr::new(KERNEL_TABLE.0.get().expose_provenance() as u64)
+    KERNEL_TABLE.address()
 }
 
 fn current_cr3() -> PhysAddr {
@@ -259,12 +286,12 @@ impl AddressSpace {
             .flat_map(|entry| unsafe { entries_below(entry) })
     }
 
-    fn pml4(&self) -> &PageTable<Pml4> {
+    const fn pml4(&self) -> &PageTable<Pml4> {
         // SAFETY: the address space owns the table, and is borrowed.
         unsafe { PageTable::at(self.cr3) }
     }
 
-    fn pml4_mut(&mut self) -> &mut PageTable<Pml4> {
+    const fn pml4_mut(&mut self) -> &mut PageTable<Pml4> {
         // SAFETY: the address space owns the table, and is borrowed mutably.
         unsafe { PageTable::at_mut(self.cr3) }
     }
@@ -298,7 +325,7 @@ fn targets<L: Level>(
 ///
 /// # Safety
 /// Nothing else may use the target frame.
-unsafe fn copy_frame(source: PhysAddr, target: PhysAddr) {
+const unsafe fn copy_frame(source: PhysAddr, target: PhysAddr) {
     let source = phys_to_virt(source).as_ptr::<u8>();
     let target = phys_to_virt(target).as_mut_ptr::<u8>();
     // SAFETY: the direct map covers both frames, and they are different.
@@ -312,31 +339,46 @@ fn flush_tlb_entry(address: VirtAddr) {
 }
 
 /// Use the kernel's own top-level table from here on. It has the mappings that
-/// UEFI set up, and a direct map of all physical memory below `memory_end`.
+/// UEFI set up, and a direct map of the memory up to `INITIAL_MAP_END`.
 ///
 /// # Safety
 /// UEFI's page tables must be in use, and there must be no tasks yet.
-pub unsafe fn init(memory_end: PhysAddr) -> Result<(), MapError> {
-    const GIB: usize = 1 << 30;
-    const TABLE: EntryFlags = EntryFlags::PRESENT.with(EntryFlags::WRITABLE);
-    const DIRECT_MAP: EntryFlags = TABLE
-        .with(EntryFlags::HUGE)
-        .with(EntryFlags::GLOBAL)
-        .with(EntryFlags::NO_EXECUTE);
-
-    // SAFETY: nothing uses the kernel's table before the first task.
-    unsafe { copy_frame(current_cr3(), kernel_cr3()) };
+pub unsafe fn add_direct_map() {
+    let firmware_table = ptr::with_exposed_provenance(current_cr3().as_u64() as usize);
+    // SAFETY: UEFI maps its tables where they are physically, and nothing uses
+    // the kernel's before the first task.
+    unsafe { ptr::copy_nonoverlapping(firmware_table, KERNEL_TABLE.0.get(), 1) };
     // SAFETY: as above.
-    let pml4 = unsafe { PageTable::<Pml4>::at_mut(kernel_cr3()) };
-    for start in (0..memory_end.as_u64()).step_by(GIB) {
-        let address = VirtAddr::new(KERNEL_VIRT_BASE + start);
-        let pdpt = pml4.table_or_new(address, TABLE)?;
-        *pdpt.entry_mut(address) = Entry::new(PhysAddr::new(start), DIRECT_MAP);
+    let direct_map = unsafe { &mut *DIRECT_MAP_TABLE.0.get() };
+    for start in gibibytes(PhysAddr::new(0), INITIAL_MAP_END) {
+        *direct_map.entry_mut(phys_to_virt(start)) = Entry::new(start, DIRECT_MAP);
     }
+    // SAFETY: as above.
+    let pml4 = unsafe { &mut *KERNEL_TABLE.0.get() };
+    *pml4.entry_mut(DIRECT_MAP_START) = Entry::new(DIRECT_MAP_TABLE.address(), KERNEL_TABLES);
 
     // SAFETY: the table keeps every mapping in use, and is never freed.
     unsafe { load_page_tables(kernel_cr3()) };
-    // SAFETY: the table just loaded maps all memory there.
-    unsafe { use_direct_map(KERNEL_VIRT_BASE) };
+}
+
+/// Make the direct map go on to `end`, if it does not reach that far.
+///
+/// # Safety
+/// There must be no tasks yet, because they would not get the new part.
+pub unsafe fn extend_direct_map(end: PhysAddr) -> Result<(), MapError> {
+    // SAFETY: nothing else uses the table before the first task.
+    let pml4 = unsafe { PageTable::<Pml4>::at_mut(kernel_cr3()) };
+    for start in gibibytes(INITIAL_MAP_END, end) {
+        let address = phys_to_virt(start);
+        let table = pml4.table_or_new(address, KERNEL_TABLES)?;
+        *table.entry_mut(address) = Entry::new(start, DIRECT_MAP);
+    }
     Ok(())
+}
+
+fn gibibytes(start: PhysAddr, end: PhysAddr) -> impl Iterator<Item = PhysAddr> {
+    const GIB: usize = 1 << 30;
+    (start.as_u64()..end.as_u64())
+        .step_by(GIB)
+        .map(PhysAddr::new)
 }

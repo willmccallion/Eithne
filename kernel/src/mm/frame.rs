@@ -2,21 +2,24 @@
 
 use abi::Errno;
 use kernel_core::buddy::{BuddyAllocator, Order};
+use uefi::mem::memory_map::MemoryMap;
 
 use super::addr::{PAGE_SIZE, PhysAddr, phys_to_virt};
-use super::boot_info::BootMemoryInfo;
+use super::layout::DIRECT_MAP_START;
+use super::memory_map::{free_regions, managed_region};
 use crate::sync::{IrqSpinlock, Once};
 
 static FRAME_ALLOCATOR: Once<IrqSpinlock<BuddyAllocator>> = Once::new();
 
-/// Hand out the usable memory from here on.
+/// Hand out the free memory in `map` from here on.
 ///
 /// # Safety
-/// The firmware must be gone, and nothing else may use that memory.
-pub unsafe fn init(memory: &BootMemoryInfo) -> Result<(), Errno> {
-    // SAFETY: the caller guarantees that the memory is unused. It starts above
-    // the first MiB, and the identity map stays in place for good.
-    let allocator = unsafe { BuddyAllocator::new(memory.usable_regions()) };
+/// The firmware must be gone, and the direct map must be there.
+pub unsafe fn init(map: &impl MemoryMap) -> Result<(), Errno> {
+    let managed = managed_region(map);
+    // SAFETY: nothing uses the free memory without the firmware, and the direct
+    // map covers all that is managed.
+    let allocator = unsafe { BuddyAllocator::new(&managed, DIRECT_MAP_START, free_regions(map)) };
     let _ = FRAME_ALLOCATOR.set(IrqSpinlock::new(allocator.ok_or(Errno::NoMemory)?));
     Ok(())
 }

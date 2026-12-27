@@ -8,7 +8,7 @@ use core::ptr::{self, NonNull};
 
 use kernel_core::buddy::Order;
 
-use super::addr::{PAGE_SIZE, PhysAddr};
+use super::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt, virt_to_phys};
 use super::frame;
 use crate::sync::IrqSpinlock;
 
@@ -85,9 +85,8 @@ impl ObjectList {
     }
 }
 
-/// The kernel reaches its heap where the memory is physically.
 const fn pointer_to(memory: PhysAddr) -> Option<NonNull<u8>> {
-    NonNull::new(ptr::with_exposed_provenance_mut(memory.as_u64() as usize))
+    NonNull::new(phys_to_virt(memory).as_mut_ptr())
 }
 
 struct KernelHeap {
@@ -116,7 +115,7 @@ unsafe impl GlobalAlloc for KernelHeap {
             // layout, and the caller is done with it.
             Space::Object(shift) => unsafe { self.objects[shift].lock().put(memory) },
             Space::Block(order) => {
-                let block = PhysAddr::new(memory.addr().get() as u64);
+                let block = virt_to_phys(VirtAddr::new(memory.addr().get() as u64));
                 // SAFETY: as for an object.
                 unsafe { frame::dealloc_pages(block, order) };
             }

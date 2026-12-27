@@ -165,7 +165,7 @@ impl<L: Level> PageTable<L> {
     /// # Safety
     /// The frame must hold a table of this level, whose entries lead to valid
     /// tables, and nothing may change it during `'a`.
-    pub unsafe fn at<'a>(frame: PhysAddr) -> &'a Self {
+    pub const unsafe fn at<'a>(frame: PhysAddr) -> &'a Self {
         // SAFETY: the direct map covers every frame.
         unsafe { &*phys_to_virt(frame).as_ptr() }
     }
@@ -174,7 +174,7 @@ impl<L: Level> PageTable<L> {
     ///
     /// # Safety
     /// As for `at`, and nothing else may read the table during `'a`.
-    pub unsafe fn at_mut<'a>(frame: PhysAddr) -> &'a mut Self {
+    pub const unsafe fn at_mut<'a>(frame: PhysAddr) -> &'a mut Self {
         // SAFETY: the direct map covers every frame.
         unsafe { &mut *phys_to_virt(frame).as_mut_ptr() }
     }

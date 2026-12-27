@@ -20,13 +20,13 @@ impl TaskStack {
     }
 
     /// The first address past the stack, which grows down from there.
-    pub fn top(&self) -> VirtAddr {
+    pub const fn top(&self) -> VirtAddr {
         phys_to_virt(self.bottom).offset((Self::PAGES * PAGE_SIZE) as u64)
     }
 
     /// Place the registers that a new task starts with at the top of its
     /// stack. Returns the RSP to resume it with.
-    pub fn place_frame(&self, frame: TrapFrame) -> u64 {
+    pub const fn place_frame(&self, frame: TrapFrame) -> u64 {
         let rsp = self.top().as_u64() - size_of::<TrapFrame>() as u64;
         // SAFETY: the stack is mapped, larger than a frame and not in use yet.
         unsafe { (rsp as *mut TrapFrame).write(frame) };

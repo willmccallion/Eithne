@@ -1,11 +1,10 @@
-//! Kernel virtual memory layout constants.
-//!
-//! Defines the virtual address space partitioning between kernel and user space.
+//! What is where in the virtual address space.
 
 use super::addr::VirtAddr;
 
-/// Start of the kernel's virtual address space (the x86_64 upper half).
-pub const KERNEL_VIRT_BASE: u64 = 0xFFFF_8000_0000_0000;
+/// Where the kernel maps physical address 0, and all other memory from there
+/// on. This is the start of the upper half, which programs cannot use.
+pub const DIRECT_MAP_START: VirtAddr = VirtAddr::new(0xFFFF_8000_0000_0000);
 
 /// First address past the half that programs can use.
 pub const USER_SPACE_END: VirtAddr = VirtAddr::new(0x0000_8000_0000_0000);

@@ -58,7 +58,7 @@ impl Framebuffer {
     /// # Safety
     /// `info` must describe a framebuffer that the direct map covers, and only
     /// this may use it.
-    pub unsafe fn new(info: &FramebufferInfo) -> Self {
+    pub const unsafe fn new(info: &FramebufferInfo) -> Self {
         Self {
             pixels: phys_to_virt(info.start).as_mut_ptr(),
             width: info.width,

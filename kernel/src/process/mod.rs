@@ -6,9 +6,8 @@ mod fork;
 pub mod loader;
 pub mod signal;
 
-use alloc::string::String;
-
 use abi::Errno;
+use kernel_core::path::AbsolutePath;
 use kernel_core::signal::SignalState;
 
 use crate::arch::paging::AddressSpace;
@@ -30,7 +29,7 @@ pub struct Process {
     pub heap: HeapRange,
     pub files: FdTable,
     pub signals: SignalState,
-    pub working_directory: String,
+    pub working_directory: AbsolutePath,
     /// `None` for the first process.
     pub parent: Option<TaskId>,
 }
@@ -48,7 +47,7 @@ pub fn start_first(file: &[u8]) -> Result<TaskId, Errno> {
         heap: program.heap,
         files: FdTable::new_with_stdio(),
         signals: SignalState::new(),
-        working_directory: String::from("/"),
+        working_directory: AbsolutePath::root(),
         parent: None,
     };
     let stack = TaskStack::allocate().ok_or(Errno::NoMemory)?;

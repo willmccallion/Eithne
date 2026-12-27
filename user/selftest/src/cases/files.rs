@@ -12,6 +12,7 @@ use crate::check::{Failure, expect, failed_with, succeeds};
 
 pub const CASES: &[Case] = cases![
     written_bytes_are_read_back,
+    absolute_paths_can_go_up,
     append_writes_at_the_end,
     truncate_empties_a_file,
     reading_past_a_new_end_finds_nothing,
@@ -48,6 +49,11 @@ fn expect_contents(path: &str, contents: &[u8]) -> Result<(), Failure> {
 fn written_bytes_are_read_back() -> Result<(), Failure> {
     write_file("/tmp/written", REPLACE, b"some bytes")?;
     expect_contents("/tmp/written", b"some bytes")
+}
+
+fn absolute_paths_can_go_up() -> Result<(), Failure> {
+    write_file("/tmp/up", REPLACE, b"found")?;
+    expect_contents("/bin/.././tmp/up", b"found")
 }
 
 fn append_writes_at_the_end() -> Result<(), Failure> {

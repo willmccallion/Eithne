@@ -5,14 +5,13 @@ use core::{ptr, slice};
 
 use abi::{DirEntry, Errno, FileType, OpenFlags, Stat, Syscall, SyscallResult, WaitStatus};
 
+use crate::arch::x86_64::paging::PagePermissions;
 use crate::drivers::fb::console::fb_write_str;
 use crate::drivers::serial;
 use crate::fs::vfs;
 use crate::ipc::pipe;
 use crate::ipc::signal::{NSIG, SIG_DFL, SIG_IGN, SIGKILL, SigAction, SigActionUser, SignalState};
 use crate::mm::addr::{PAGE_SIZE, VirtAddr};
-use crate::mm::frame::dealloc_frame;
-use crate::mm::traits::{PageFlags, PageMapper};
 use crate::sched::TaskId;
 use crate::sched::fd::FdKind;
 use crate::{arch, sched};
@@ -657,7 +656,7 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
             let _ = sched::with_current_task(|task| {
                 let aspace = task.aspace.as_mut().ok_or(Errno::InvalidArgument)?;
                 aspace
-                    .map_zeroed_page(VirtAddr::new(addr), PageFlags::USER_RW)
+                    .map_zeroed_page(VirtAddr::new(addr), PagePermissions::READ_WRITE)
                     .map_err(|_| Errno::NoMemory)
             })?;
             addr += PAGE_SIZE as u64;
@@ -674,15 +673,8 @@ fn sys_brk(args: &[usize; 6]) -> SyscallResult {
         while addr < cur_brk {
             let _ = sched::with_current_task(|task| {
                 let aspace = task.aspace.as_mut().ok_or(Errno::InvalidArgument)?;
-                match aspace.unmap(VirtAddr::new(addr)) {
-                    Ok(phys) => {
-                        // SAFETY: a user page is mapped only here, and was
-                        // just unmapped.
-                        unsafe { dealloc_frame(phys) };
-                        Ok(())
-                    }
-                    Err(_) => Ok(()), // page wasn't mapped, skip
-                }
+                aspace.free_page(VirtAddr::new(addr));
+                Ok(())
             });
             addr += PAGE_SIZE as u64;
         }

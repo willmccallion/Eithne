@@ -2,7 +2,7 @@
 
 use core::ptr;
 
-use libsys::syscall::{sys_chdir, sys_close, sys_exec, sys_open, sys_write};
+use libsys::syscall::{sys_chdir, sys_close, sys_exec, sys_open, sys_sbrk, sys_write};
 use libsys::{Errno, OpenFlags, Syscall, WaitStatus};
 
 use super::{Case, cases};
@@ -13,6 +13,7 @@ pub const CASES: &[Case] = cases![
     smallest_program_runs,
     text_is_not_a_program,
     malformed_programs_are_refused,
+    a_program_without_space_in_memory_is_refused,
     program_is_found_from_the_working_directory,
     many_arguments_arrive,
     too_many_arguments_are_refused,
@@ -138,6 +139,27 @@ fn malformed_programs_are_refused() -> Result<(), Failure> {
         expect_refusal()?;
     }
     Ok(())
+}
+
+fn a_program_without_space_in_memory_is_refused() -> Result<(), Failure> {
+    const PIECE: [u8; 4096] = [0; 4096];
+    const PIECE_COUNT: usize = 64;
+    /// Less than the program needs, so it still has no space without it.
+    const SPARE_MEMORY: isize = 64 * 1024;
+
+    save_program(&PIECE)?;
+    let append = OpenFlags::WRITE_ONLY | OpenFlags::APPEND;
+    let fd = succeeds("open", sys_open(PROGRAM_PATH, append))?;
+    for _ in 1..PIECE_COUNT {
+        let _ = succeeds("write", sys_write(fd, &PIECE))?;
+    }
+    while !sys_sbrk(SPARE_MEMORY).is_null() {}
+    expect(!sys_sbrk(-SPARE_MEMORY).is_null(), "the heap shrinks")?;
+
+    expect(
+        failed_with(sys_exec(PROGRAM_PATH, ptr::null()), Errno::NoMemory),
+        "exec reports that there is no memory left",
+    )
 }
 
 fn program_is_found_from_the_working_directory() -> Result<(), Failure> {

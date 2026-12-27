@@ -53,6 +53,9 @@ expect_used   = "deny"
 todo          = "deny"
 unimplemented = "deny"
 
+# Import names at the top of the file instead
+absolute_paths = "deny"
+
 # Style/naming — genuinely noisy for kernel/hardware code
 module_name_repetitions = "allow"
 similar_names           = "allow"

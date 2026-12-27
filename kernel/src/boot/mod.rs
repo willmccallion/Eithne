@@ -30,7 +30,7 @@ use crate::{fs, println, process, sched};
 
 use error::BootError;
 use image::find_image;
-use programs::BootPrograms;
+use programs::{BootPrograms, FIRST_PROGRAM};
 use screen::find_framebuffer;
 
 /// The directories that programs expect.
@@ -176,11 +176,7 @@ impl Machine<Running> {
                 .map_err(|errno| BootError::Kernel("create the directories", errno))?;
         }
         self.programs.store();
-        let _first_task = self
-            .programs
-            .first()
-            .ok_or(Errno::NotFound)
-            .and_then(|program| process::start_first(program.contents()))
+        let _first_task = process::start_first(&AbsolutePath::root().join(FIRST_PROGRAM))
             .map_err(|errno| BootError::Kernel("start the first program", errno))?;
         sched::run_tasks()
     }

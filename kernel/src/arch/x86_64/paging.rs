@@ -6,12 +6,11 @@
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::iter::once;
 use core::ptr;
 
 use abi::Errno;
 
-use super::page_table::{Entry, EntryFlags, Level, PageTable, Pd, Pdpt, Pml4, Pt, entries_below};
+use super::page_table::{Entry, EntryFlags, Level, Node, PageTable, Pdpt, Pml4, Pt, Visit};
 use crate::mm::addr::{MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr, pages, phys_to_virt};
 use crate::mm::frame;
 use crate::mm::layout::{DIRECT_MAP_START, USER_SPACE_END};
@@ -211,13 +210,16 @@ impl AddressSpace {
     /// A new address space with a copy of every user page.
     pub fn duplicate(&self) -> Result<Self, MapError> {
         let mut copy = Self::new()?;
-        for (address, entry) in self.user_pages() {
-            let copied_entry = copy.empty_entry(address)?;
-            let page = frame::alloc_frame().ok_or(MapError::OutOfMemory)?;
-            // SAFETY: the new frame is unused.
-            unsafe { copy_frame(entry.target(), page) };
-            *copied_entry = entry.with_target(page);
-        }
+        self.walk(&mut |node| {
+            if let Node::Page(address, entry) = node {
+                let copied_entry = copy.empty_entry(address)?;
+                let page = frame::alloc_frame().ok_or(MapError::OutOfMemory)?;
+                // SAFETY: the new frame is unused.
+                unsafe { copy_frame(entry.target(), page) };
+                *copied_entry = entry.with_target(page);
+            }
+            Ok(())
+        })?;
         Ok(copy)
     }
 
@@ -264,24 +266,14 @@ impl AddressSpace {
             .filter(|(start, entry)| entry.is_present() && !kernel_pml4.entry(*start).is_present())
     }
 
-    /// The entries that lead to a page directory of this process.
-    fn user_directories(&self) -> impl Iterator<Item = (VirtAddr, Entry<Pdpt>)> {
-        // SAFETY: the borrow of the address space keeps its tables in place.
-        self.user_slots()
-            .flat_map(|slot| unsafe { entries_below(slot) })
-    }
-
-    /// The entries that lead to a bottom level table of this process.
-    fn user_tables(&self) -> impl Iterator<Item = (VirtAddr, Entry<Pd>)> {
-        // SAFETY: as for the directories.
-        self.user_directories()
-            .flat_map(|entry| unsafe { entries_below(entry) })
-    }
-
-    fn user_pages(&self) -> impl Iterator<Item = (VirtAddr, Entry<Pt>)> {
-        // SAFETY: as for the directories.
-        self.user_tables()
-            .flat_map(|entry| unsafe { entries_below(entry) })
+    /// Visit the pages of this process, and each table after all below it.
+    fn walk(&self, visit: &mut Visit<'_>) -> Result<(), MapError> {
+        for (start, entry) in self.user_slots() {
+            // SAFETY: the borrow of the address space keeps its tables as they
+            // are, except for what `visit` frees when it is dropped.
+            unsafe { Pml4::walk(entry, start, visit) }?;
+        }
+        Ok(())
     }
 
     const fn pml4(&self) -> &PageTable<Pml4> {
@@ -296,27 +288,20 @@ impl AddressSpace {
 }
 
 impl Drop for AddressSpace {
-    /// Frees the pages first and then the tables from the bottom up, because
-    /// finding a frame takes the tables above it.
     fn drop(&mut self) {
-        let frames = targets(self.user_pages())
-            .chain(targets(self.user_tables()))
-            .chain(targets(self.user_directories()))
-            .chain(targets(self.user_slots()))
-            .chain(once(self.cr3));
-        for frame in frames {
+        let _ = self.walk(&mut |node| {
+            let frame = match node {
+                Node::Page(_, entry) => entry.target(),
+                Node::Table(table) => table,
+            };
             // SAFETY: only this address space maps the frame. The scheduler and
             // exec load other tables before they drop one.
             unsafe { frame::dealloc_frame(frame) };
-        }
+            Ok(())
+        });
+        // SAFETY: as above.
+        unsafe { frame::dealloc_frame(self.cr3) };
     }
-}
-
-/// The frame that each entry points at.
-fn targets<L: Level>(
-    entries: impl Iterator<Item = (VirtAddr, Entry<L>)>,
-) -> impl Iterator<Item = PhysAddr> {
-    entries.map(|(_, entry)| entry.target())
 }
 
 /// Copy the contents of one frame to another.

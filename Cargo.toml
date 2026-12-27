@@ -15,10 +15,11 @@ members = [
     "user/bin/rm",
     "user/bin/stat",
     "user/bin/write",
+    "xtask",
 ]
 # The members that build and test on the host. The rest need a bare target,
-# which the Makefile passes.
-default-members = ["abi", "kernel-core", "user/heap"]
+# which xtask passes. As the only program here, xtask is what `cargo run` runs.
+default-members = ["abi", "kernel-core", "user/heap", "xtask"]
 
 [workspace.metadata.p]
 exclude = [

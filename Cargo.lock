@@ -21,6 +21,9 @@ checksum = "843867be96c8daad0d758b57df9392b6d8d271134fce549de6ce169ff98a92af"
 [[package]]
 name = "boot-tests"
 version = "0.1.0"
+dependencies = [
+ "xtask",
+]
 
 [[package]]
 name = "cat"
@@ -224,3 +227,7 @@ version = "0.1.0"
 dependencies = [
  "libsys",
 ]
+
+[[package]]
+name = "xtask"
+version = "0.1.0"

@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
-      - run: nix develop --command make check
+      - run: nix develop --command cargo run --release -- check
 
   boot-test:
     name: Boot tests
@@ -29,4 +29,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
-      - run: nix develop --command make boot-test
+      - run: nix develop --command cargo run --release -- boot-test

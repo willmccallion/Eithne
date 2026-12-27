@@ -65,9 +65,9 @@ fn write_byte(byte: u8) {
     }
 }
 
-/// Write a string to COM1, inserting `\r` before each `\n`.
-pub fn write_str(s: &str) {
-    for byte in s.bytes() {
+/// Write text to COM1, inserting `\r` before each `\n`.
+pub fn write(text: &[u8]) {
+    for &byte in text {
         if byte == b'\n' {
             write_byte(b'\r');
         }

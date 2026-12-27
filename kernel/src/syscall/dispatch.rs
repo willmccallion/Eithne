@@ -5,7 +5,6 @@ use core::{ptr, slice};
 
 use abi::{DirEntry, Errno, FileType, OpenFlags, Stat, Syscall, SyscallResult, WaitStatus};
 
-use crate::drivers::fb::console::fb_write_str;
 use crate::drivers::serial;
 use crate::fs::vfs;
 use crate::ipc::pipe;
@@ -13,7 +12,7 @@ use crate::ipc::signal::{NSIG, SIG_DFL, SIG_IGN, SIGKILL, SigAction, SigActionUs
 use crate::mm::addr::VirtAddr;
 use crate::sched::TaskId;
 use crate::sched::fd::FdKind;
-use crate::{arch, sched};
+use crate::{console, sched};
 
 /// Kernel virtual address boundary — pointers at or above this are kernel space.
 const KERNEL_SPACE_START: usize = 0xFFFF_8000_0000_0000;
@@ -138,26 +137,6 @@ fn default_stdin_read(ptr: *mut u8, len: usize) -> SyscallResult {
     }
 }
 
-/// Default stdout/stderr: write to serial + framebuffer console.
-#[allow(clippy::unnecessary_wraps)]
-fn default_console_write(ptr: *const u8, len: usize) -> SyscallResult {
-    let bytes = unsafe { slice::from_raw_parts(ptr, len) };
-    if let Ok(s) = str::from_utf8(bytes) {
-        arch::write_serial(s);
-        fb_write_str(s);
-    } else {
-        for &b in bytes {
-            if b.is_ascii() && !b.is_ascii_control() {
-                let buf = [b];
-                let s = str::from_utf8(&buf).unwrap_or("?");
-                arch::write_serial(s);
-                fb_write_str(s);
-            }
-        }
-    }
-    Ok(len)
-}
-
 /// `sys_read(fd, buf_ptr, len) -> bytes_read`
 fn sys_read(args: &[usize; 6]) -> SyscallResult {
     let fd = args[0];
@@ -222,7 +201,10 @@ fn sys_write(args: &[usize; 6]) -> SyscallResult {
         None => {
             // Default stdio: fd 1/2 = console write, fd 0 = not writable.
             match fd {
-                1 | 2 => default_console_write(ptr, len),
+                1 | 2 => {
+                    console::write(unsafe { slice::from_raw_parts(ptr, len) });
+                    Ok(len)
+                }
                 // fd 0 is not writable; any other fd is unreachable
                 // (get_kind returns Err for unknown fds).
                 _ => Err(Errno::InvalidArgument),

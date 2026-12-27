@@ -18,8 +18,8 @@ pub trait ArchPlatform {
     /// Disable hardware interrupts.
     fn disable_interrupts();
 
-    /// Write a string to the platform's early serial/debug console.
-    fn write_serial(s: &str);
+    /// Write text to the platform's early serial/debug console.
+    fn write_serial(text: &[u8]);
 
     /// Return the architecture name (e.g. "x86_64").
     fn arch_name() -> &'static str;

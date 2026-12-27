@@ -81,11 +81,8 @@ pub fn init() {
     });
 }
 
-/// Write a string to the framebuffer console.
-///
-/// This is the public entry point called from `console::Writer` and
-/// `sys_write`. It acquires the necessary locks internally.
-pub fn fb_write_str(s: &str) {
+/// Write text to the framebuffer console, one character per byte.
+pub fn fb_write(text: &[u8]) {
     let Some(console_lock) = FB_CONSOLE.get() else {
         return;
     };
@@ -96,8 +93,8 @@ pub fn fb_write_str(s: &str) {
     let mut con = console_lock.lock();
     let fb = fb_lock.lock();
 
-    for &b in s.as_bytes() {
-        put_char(&mut con, &fb, b);
+    for &character in text {
+        put_char(&mut con, &fb, character);
     }
 }
 

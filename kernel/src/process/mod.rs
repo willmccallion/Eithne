@@ -19,7 +19,6 @@ use crate::arch::trap_frame::TrapFrame;
 use crate::fs::{NodeFile, OpenFile};
 use crate::mm::heap_range::HeapRange;
 use crate::println;
-use crate::sched::stack::TaskStack;
 use crate::sched::{self, TaskId};
 
 pub use exec::exec;
@@ -54,8 +53,7 @@ pub fn start_first(path: &AbsolutePath) -> Result<TaskId, Errno> {
         working_directory: AbsolutePath::root(),
         parent: None,
     };
-    let stack = TaskStack::allocate().ok_or(Errno::NoMemory)?;
-    Ok(sched::spawn(process, stack, first_frame))
+    sched::spawn(process, first_frame)
 }
 
 /// The console as standard input, output and error.

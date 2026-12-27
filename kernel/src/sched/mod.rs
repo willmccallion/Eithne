@@ -2,6 +2,7 @@
 
 mod children;
 mod scheduler;
+mod slot;
 pub mod stack;
 mod task;
 mod wait_queue;
@@ -16,8 +17,7 @@ use crate::arch::trap_frame::TrapFrame;
 use crate::process::Process;
 use crate::sync::IrqSpinlock;
 use scheduler::Scheduler;
-use stack::TaskStack;
-use task::TaskBody;
+use task::{Task, TaskBody};
 
 pub use children::{Child, wait_for_child};
 pub use scheduler::Leave;
@@ -43,8 +43,12 @@ pub fn run_tasks() -> ! {
 }
 
 /// Let a new process run, starting with the registers in `first_frame`.
-pub fn spawn(process: Process, stack: TaskStack, first_frame: TrapFrame) -> TaskId {
-    SCHEDULER.lock().add(process, stack, first_frame)
+pub fn spawn(process: Process, first_frame: TrapFrame) -> Result<TaskId, Errno> {
+    let task = Task::new(process, first_frame)?;
+    let id = task.body().id;
+    // Dropping a task closes files, so the scheduler must be unlocked by then.
+    let added = SCHEDULER.lock().add(task);
+    added.map(|()| id).map_err(|_task| Errno::NoMemory)
 }
 
 /// Count a timer tick.
@@ -100,10 +104,7 @@ where
 
 /// End the current task and leave `status` for its parent.
 pub fn end_current(status: WaitStatus) -> ! {
-    // The parent frees this task, which must not run any more by then.
-    let _interrupts_off = InterruptGuard::new();
-    SCHEDULER.lock().announce_end(status);
-    leave_current(Leave::End);
+    leave_current(Leave::End(status));
     // An ended task is never resumed, so this is never reached.
     halt()
 }

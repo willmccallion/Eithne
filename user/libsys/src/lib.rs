@@ -5,10 +5,16 @@
 
 #![no_std]
 
+extern crate alloc;
+
+pub mod file;
 /// Console I/O helpers (print, color codes, etc.).
 pub mod io;
 /// Path resolution and string utilities.
 pub mod path;
+pub mod process;
+pub mod program;
+pub mod signal;
 /// Raw system call wrappers.
 pub mod syscall;
 

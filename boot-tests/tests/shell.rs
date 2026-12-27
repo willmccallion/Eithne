@@ -42,6 +42,17 @@ fn commands_use_the_working_directory() -> Result<(), BootError> {
 }
 
 #[test]
+fn error_messages_stay_out_of_redirected_output() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    assert_eq!(
+        machine.run("cat missing > /tmp/output")?,
+        "cat: missing: NotFound\n"
+    );
+    assert_eq!(machine.run("cat /tmp/output")?, "");
+    Ok(())
+}
+
+#[test]
 fn ctrl_c_gives_up_the_line() -> Result<(), BootError> {
     let mut machine = Machine::boot_to_prompt()?;
     machine.type_text("echo not this")?;

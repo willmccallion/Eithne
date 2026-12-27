@@ -1,51 +1,36 @@
-//! eithne `stat` utility -- display file status.
+//! Describes files.
 
 #![no_std]
 #![no_main]
 
-use core::slice;
+use core::ffi::CStr;
 
-use libsys::FileType;
-use libsys::io::{print, print_bytes, print_error, print_num, println};
-use libsys::path::bytes_to_str;
-use libsys::syscall::{sys_exit, sys_stat};
+use libsys::file::sys_stat;
+use libsys::io::{print, print_num, println};
+use libsys::process::EXIT_FAILURE;
+use libsys::program::{Arguments, run_on_paths};
+use libsys::{Errno, FileType, entry_point};
 
-/// Extract the argument at `index` from the argv array.
-const unsafe fn get_arg(argv: *const *const u8, index: usize) -> Option<&'static [u8]> {
-    let ptr = unsafe { *argv.add(index) };
-    if ptr.is_null() {
-        return None;
+entry_point!(describe_files);
+
+fn describe_files(paths: Arguments) -> u8 {
+    if paths.is_empty() {
+        println("usage: stat <path> ...");
+        return EXIT_FAILURE;
     }
-    let mut len = 0;
-    unsafe {
-        while *ptr.add(len) != 0 {
-            len += 1;
-        }
-        Some(slice::from_raw_parts(ptr, len))
-    }
+    run_on_paths("stat", paths, describe_file)
 }
 
-/// Print stat information for a single path.
-fn stat_path(path: &[u8]) {
-    let stat = match sys_stat(bytes_to_str(path)) {
-        Ok(stat) => stat,
-        Err(errno) => {
-            print("stat: ");
-            print_bytes(path);
-            print(": ");
-            print_error("failed", -(errno.number() as isize));
-            return;
-        }
-    };
-
+fn describe_file(path: &CStr) -> Result<(), Errno> {
+    let stat = sys_stat(path)?;
     print("  type:  ");
     println(type_name(stat.file_type));
     print("  size:  ");
     print_num(stat.size);
-    print("\n");
-    print("  inode: ");
+    print("\n  inode: ");
     print_num(stat.inode);
     print("\n");
+    Ok(())
 }
 
 const fn type_name(file_type: FileType) -> &'static str {
@@ -56,22 +41,4 @@ const fn type_name(file_type: FileType) -> &'static str {
         FileType::BlockDevice => "bdev",
         FileType::Pipe => "fifo",
     }
-}
-
-/// Entry point.
-#[unsafe(no_mangle)]
-extern "C" fn main(argc: usize, argv: *const *const u8) -> ! {
-    if argc <= 1 {
-        println("usage: stat <path> ...");
-        sys_exit(1);
-    }
-
-    let mut i = 1;
-    while i < argc {
-        if let Some(arg) = unsafe { get_arg(argv, i) } {
-            stat_path(arg);
-        }
-        i += 1;
-    }
-    sys_exit(0);
 }

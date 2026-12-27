@@ -1,7 +1,11 @@
 //! Console I/O helpers for user-space programs.
 
+use core::ffi::CStr;
 use core::fmt;
 
+use abi::Errno;
+
+use crate::file::{self, STDERR, write_all};
 use crate::syscall::sys_write;
 
 /// Maximum line length for command input buffers.
@@ -45,36 +49,53 @@ impl fmt::Write for Stdout {
     }
 }
 
-/// Print a string to stdout.
-pub fn print(s: &str) {
-    let _ = sys_write(STDOUT, s.as_bytes());
+/// Prints text to standard output.
+pub fn print(text: &str) {
+    print_bytes(text.as_bytes());
 }
 
-/// Print raw bytes to stdout.
-pub fn print_bytes(b: &[u8]) {
-    let _ = sys_write(STDOUT, b);
+/// Prints bytes to standard output.
+pub fn print_bytes(bytes: &[u8]) {
+    // There is nowhere to report that the output is gone.
+    let _ = write_all(file::STDOUT, bytes);
 }
 
-/// Print a string followed by a newline to stdout.
-pub fn println(s: &str) {
-    print(s);
+/// Prints text and ends the line.
+pub fn println(text: &str) {
+    print(text);
     print("\n");
 }
 
-/// Print an unsigned 64-bit integer in decimal.
-pub fn print_num(mut n: u64) {
-    if n == 0 {
-        print("0");
-        return;
+/// Prints a number in decimal.
+pub fn print_num(number: u64) {
+    let mut digits = [0; u64::MAX.ilog10() as usize + 1];
+    let mut rest = number;
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
     }
-    let mut buf = [0u8; 20];
-    let mut i = 20;
-    while n > 0 {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
+    print_bytes(&digits[start..]);
+}
+
+/// Tells the user what `program` could not do something with, and why.
+pub fn report(program: &str, subject: &CStr, errno: Errno) {
+    let parts = [
+        program.as_bytes(),
+        b": ",
+        subject.to_bytes(),
+        b": ",
+        errno.name().as_bytes(),
+        b"\n",
+    ];
+    for part in parts {
+        // There is nowhere to report that this failed too.
+        let _ = write_all(STDERR, part);
     }
-    print_bytes(&buf[i..]);
 }
 
 /// Print a signed integer in decimal.

@@ -155,10 +155,6 @@ impl Machine<DevicesMapped> {
             // tables now, so it uses nothing of the firmware's any more.
             unsafe { frame::add(*region) };
         }
-        println!(
-            "[boot] {} pages of memory are free",
-            frame::free_page_count()
-        );
         virtio::init(&self.stage.devices);
         if let Some(info) = &self.framebuffer {
             // SAFETY: the firmware described it and is gone, and this stage has
@@ -175,9 +171,13 @@ impl Machine<Running> {
             fs::create(&AbsolutePath::root().join(path), NodeKind::Directory)
                 .map_err(|errno| BootError::Kernel("create the directories", errno))?;
         }
-        self.programs.store();
+        self.programs.into_files();
         let _first_task = process::start_first(&AbsolutePath::root().join(FIRST_PROGRAM))
             .map_err(|errno| BootError::Kernel("start the first program", errno))?;
+        println!(
+            "[boot] {} pages of memory are free",
+            frame::free_page_count()
+        );
         sched::run_tasks()
     }
 }

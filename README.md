@@ -104,8 +104,7 @@ Each task gets a **64 KiB kernel stack** allocated from the buddy allocator.
 
 | Type | Mechanism |
 |---|---|
-| `Spinlock<T>` | `AtomicBool` test-and-set, busy-wait |
-| `IrqSpinlock<T>` | Spinlock + save/restore `RFLAGS.IF` — safe across interrupt boundaries |
+| `IrqSpinlock<T>` | `AtomicBool` test-and-set, busy-wait, with interrupts off while the lock is held |
 | `Once<T>` | `AtomicU8` state machine (uninit → initializing → initialized) — one-time global init |
 
 ---
@@ -119,8 +118,10 @@ The `ArchPlatform` trait abstracts early init, interrupt control, serial output,
 **Requirements:** Rust nightly (pinned via `rust-toolchain.toml`) · QEMU · OVMF (`edk2-ovmf`)
 
 ```bash
-cargo build              # compile UEFI kernel binary
-./run.sh                 # assemble ESP image and boot in QEMU
+nix develop      # enter a shell with everything above
+make run         # build, then boot in QEMU with the console in this terminal
+make check       # check formatting, lints, host tests and the kernel's size
+make boot-test   # boot in QEMU, run the self-test and type into the shell
 ```
 
 Press `Ctrl-B X` to exit QEMU.

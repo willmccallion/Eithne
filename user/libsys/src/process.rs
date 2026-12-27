@@ -112,13 +112,12 @@ pub fn wait_for(child: Pid) -> Result<WaitStatus, Errno> {
     }
 }
 
-/// Replaces the program by the one at `path`, or returns why that failed. The
-/// first argument is the name that it was called by.
+/// Replaces the program by the one at `path`, or returns why that failed.
+/// `name` is what the user called it.
 #[must_use]
-pub fn exec(path: &CStr, arguments: &[CString]) -> Errno {
-    let pointers: Vec<*const c_char> = arguments
-        .iter()
-        .map(|argument| argument.as_ptr())
+pub fn exec(path: &CStr, name: &CStr, arguments: &[CString]) -> Errno {
+    let pointers: Vec<*const c_char> = once(name.as_ptr())
+        .chain(arguments.iter().map(|argument| argument.as_ptr()))
         .chain(once(ptr::null()))
         .collect();
     sys_exec(path, pointers.as_ptr())

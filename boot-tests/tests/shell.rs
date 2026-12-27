@@ -5,6 +5,8 @@ use boot_tests::{BootError, Machine};
 const TAB: u8 = b'\t';
 const ENTER: u8 = b'\r';
 const CTRL_C: u8 = 0x03;
+const ESCAPE: u8 = 0x1B;
+const BACKSPACE: u8 = 0x7F;
 
 #[test]
 fn ls_lists_the_root_directory() -> Result<(), BootError> {
@@ -64,6 +66,55 @@ fn ctrl_c_gives_up_the_line() -> Result<(), BootError> {
 }
 
 #[test]
+fn ctrl_c_gives_up_the_line_within_an_escape_sequence() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    machine.type_text("echo not this")?;
+    machine.press(ESCAPE)?;
+    machine.press(CTRL_C)?;
+    let _given_up_line = machine.read_until("^C\n")?;
+    let _prompt = machine.read_until("$ ")?;
+    assert_eq!(machine.run("echo this")?, "this\n");
+    Ok(())
+}
+
+#[test]
+fn backspace_removes_the_last_character() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    machine.type_text("echo onee")?;
+    machine.press(BACKSPACE)?;
+    let _erased = machine.read_until("\x08 \x08")?;
+    assert_eq!(machine.run(" two")?, "one two\n");
+    Ok(())
+}
+
+#[test]
+fn builtins_take_part_in_pipelines_and_redirections() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    assert_eq!(machine.run("pwd | cat > /tmp/directory")?, "");
+    assert_eq!(machine.run("cat < /tmp/directory")?, "/\n");
+    Ok(())
+}
+
+#[test]
+fn long_lines_reach_the_program_whole() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    let text = "0123456789".repeat(40);
+    assert_eq!(machine.run(&format!("echo {text}"))?, format!("{text}\n"));
+    Ok(())
+}
+
+#[test]
+fn mistakes_are_explained() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    assert_eq!(machine.run("nothing")?, "shell: nothing: NotFound\n");
+    assert_eq!(machine.run("cat < missing")?, "shell: missing: NotFound\n");
+    assert!(machine.run("ls |")?.ends_with(": a command is missing\n"));
+    assert!(machine.run("ls >")?.ends_with(": a file name is missing\n"));
+    assert_eq!(machine.run("kill me")?, "usage: kill <pid> [sig]\n");
+    Ok(())
+}
+
+#[test]
 fn ctrl_c_is_not_lost_while_a_command_runs() -> Result<(), BootError> {
     let mut machine = Machine::boot_to_prompt()?;
     machine.type_text("ls")?;
@@ -73,6 +124,19 @@ fn ctrl_c_is_not_lost_while_a_command_runs() -> Result<(), BootError> {
     let _output = machine.read_until("^C\n")?;
     let _prompt = machine.read_until("$ ")?;
     assert_eq!(machine.run("echo this")?, "this\n");
+    Ok(())
+}
+
+#[test]
+fn tab_lists_commands_in_order_if_several_are_possible() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    machine.type_text("c")?;
+    machine.press(TAB)?;
+    assert_eq!(machine.read_until("\n")?, "");
+    assert_eq!(machine.read_until("\n")?, "cat  cd  clear  ");
+    let _prompt = machine.read_until("$ ")?;
+    let _line = machine.read_until("c")?;
+    assert_eq!(machine.run("at /tmp/none")?, "cat: /tmp/none: NotFound\n");
     Ok(())
 }
 

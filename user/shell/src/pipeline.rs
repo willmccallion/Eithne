@@ -7,10 +7,9 @@ use crate::exec::{EXEC_FAILURE_EXIT_CODE, build_argv};
 use libsys::io::{LINE_MAX, STDIN, STDOUT, print_error};
 use libsys::path::{bytes_to_str, resolve_path, split_first, trim};
 use libsys::syscall::{
-    NEG_EINTR, sys_close, sys_dup2, sys_exec, sys_exit, sys_fork, sys_pipe, sys_read,
-    sys_sigaction, sys_waitpid, sys_write,
+    NEG_EINTR, sys_close, sys_dup2, sys_exec, sys_exit, sys_fork, sys_pipe, sys_read, sys_waitpid,
+    sys_write,
 };
-use libsys::{Signal, SignalAction};
 
 /// Maximum number of pipeline stages.
 const MAX_PIPELINE_STAGES: usize = 8;
@@ -45,8 +44,6 @@ pub fn cmd_pipeline(input: &[u8], cwd: &[u8]) {
         let pid = sys_fork();
         match pid.cmp(&0) {
             Ordering::Equal => {
-                let _ = sys_sigaction(Signal::Interrupt, &SignalAction::DEFAULT);
-
                 if i > 0 {
                     let _ = sys_dup2(pipes[i - 1][0] as usize, STDIN);
                 }

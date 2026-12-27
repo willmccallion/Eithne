@@ -1,23 +1,29 @@
 //! Pipes and descriptor duplication.
 
-use libsys::Errno;
 use libsys::syscall::{sys_close, sys_dup2, sys_pipe, sys_read, sys_write};
+use libsys::{Errno, WaitStatus};
 
 use super::{Case, cases};
 use crate::check::{Failure, expect, failed_with, succeeds};
+use crate::child::{spawn, wait_for};
 
 pub const CASES: &[Case] = cases![
+    child_output_reaches_the_parent,
+    more_than_one_buffer_passes_through,
     reading_after_the_last_writer_closes_returns_zero,
     duplicated_descriptors_share_the_pipe,
     closed_descriptors_are_refused,
 ];
 
-struct Pipe {
-    read_fd: usize,
-    write_fd: usize,
+/// More than a pipe holds, so the writer has to wait for the reader.
+const LARGE_TRANSFER: usize = 10_000;
+
+pub struct Pipe {
+    pub read_fd: usize,
+    pub write_fd: usize,
 }
 
-fn open_pipe() -> Result<Pipe, Failure> {
+pub fn open_pipe() -> Result<Pipe, Failure> {
     let mut fds = [0; 2];
     let _ = succeeds("pipe", sys_pipe(&mut fds))?;
     Ok(Pipe {
@@ -28,6 +34,48 @@ fn open_pipe() -> Result<Pipe, Failure> {
 
 fn close(fd: usize) -> Result<(), Failure> {
     succeeds("close", sys_close(fd)).map(|_| ())
+}
+
+fn child_output_reaches_the_parent() -> Result<(), Failure> {
+    let pipe = open_pipe()?;
+    let pid = spawn(|| u8::from(sys_write(pipe.write_fd, b"hello") != 5))?;
+    close(pipe.write_fd)?;
+
+    let mut buffer = [0; 16];
+    let length = succeeds("read", sys_read(pipe.read_fd, &mut buffer))?;
+    expect(&buffer[..length] == b"hello", "the message arrives whole")?;
+    expect(
+        wait_for(pid)? == WaitStatus::Exited(0),
+        "the child wrote every byte",
+    )
+}
+
+fn more_than_one_buffer_passes_through() -> Result<(), Failure> {
+    let pipe = open_pipe()?;
+    let pid = spawn(|| {
+        let sent = [7; LARGE_TRANSFER];
+        u8::from(sys_write(pipe.write_fd, &sent) != LARGE_TRANSFER as isize)
+    })?;
+    close(pipe.write_fd)?;
+
+    let mut buffer = [0; 512];
+    let mut received = 0;
+    loop {
+        let length = succeeds("read", sys_read(pipe.read_fd, &mut buffer))?;
+        if length == 0 {
+            break;
+        }
+        expect(
+            buffer[..length].iter().all(|&byte| byte == 7),
+            "no byte is damaged",
+        )?;
+        received += length;
+    }
+    expect(received == LARGE_TRANSFER, "no byte is lost")?;
+    expect(
+        wait_for(pid)? == WaitStatus::Exited(0),
+        "the child wrote every byte",
+    )
 }
 
 fn reading_after_the_last_writer_closes_returns_zero() -> Result<(), Failure> {

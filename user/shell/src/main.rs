@@ -12,15 +12,17 @@ mod redirect;
 
 use dispatch::{dispatch_command, print_prompt};
 use libsys::io::{CLR_CYAN, CLR_RESET, LINE_MAX, print};
-use libsys::syscall::sys_sigaction;
+use libsys::syscall::{call_handler, sys_sigaction};
 use libsys::{Signal, SignalAction};
 use line::read_line;
 
+/// Handles Ctrl+C. It interrupts the read that `read_line` waits in, which is
+/// all that has to happen. Programs start with the default action again.
+const extern "C" fn give_up_line(_signal: i32) {}
+
 #[unsafe(no_mangle)]
 extern "C" fn main(_argc: usize, _argv: *const *const u8) -> ! {
-    // Ignore SIGINT so Ctrl+C kills foreground children but not the shell.
-    let _ = sys_sigaction(Signal::Interrupt, &SignalAction::IGNORE);
-    // Also ignore SIGPIPE for the shell itself.
+    let _ = sys_sigaction(Signal::Interrupt, &call_handler(give_up_line));
     let _ = sys_sigaction(Signal::BrokenPipe, &SignalAction::IGNORE);
 
     print(CLR_CYAN);

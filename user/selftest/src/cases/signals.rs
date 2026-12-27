@@ -5,11 +5,10 @@ use core::hint::black_box;
 use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use libsys::syscall::{
-    call_handler, sys_getpid, sys_kill, sys_pipe, sys_read, sys_sigaction, sys_write,
-};
+use libsys::syscall::{call_handler, sys_getpid, sys_kill, sys_read, sys_sigaction, sys_write};
 use libsys::{Errno, Signal, SignalAction, SignalSet, Syscall, WaitStatus};
 
+use super::pipes::open_pipe;
 use super::{Case, cases};
 use crate::check::{Failure, expect, failed_with, succeeds};
 use crate::child::{run_in_child, spawn, wait_for};
@@ -19,12 +18,17 @@ pub const CASES: &[Case] = cases![
     ignored_signal_has_no_effect,
     handler_runs_and_returns,
     interrupted_code_keeps_its_registers,
+    handled_signal_interrupts_a_read,
+    ignored_signal_does_not_interrupt_a_read,
     handler_can_hold_back_other_signals,
     kill_cannot_be_caught,
     handler_in_kernel_memory_is_refused,
     signal_without_a_stack_ends_the_process,
     made_up_signal_frame_ends_the_process,
 ];
+
+/// Enough that some arrive while another process waits.
+const MANY_SIGNALS: usize = 10_000;
 
 /// Number of times a handler ran.
 static CALLS: AtomicU32 = AtomicU32::new(0);
@@ -68,23 +72,53 @@ fn handler_runs_and_returns() -> Result<(), Failure> {
 /// Signals arrive while the child calculates, so at any instruction.
 fn interrupted_code_keeps_its_registers() -> Result<(), Failure> {
     const STEPS: u64 = 100_000_000;
-    let mut fds = [0; 2];
-    let _ = succeeds("pipe", sys_pipe(&mut fds))?;
-    let [read_fd, write_fd] = fds.map(|fd| fd as usize);
-
+    let pipe = open_pipe()?;
     let pid = spawn(|| {
         let is_ready = respond(Signal::Interrupt, &call_handler(count_call)).is_ok()
-            && sys_write(write_fd, b"r") == 1;
+            && sys_write(pipe.write_fd, b"r") == 1;
         let sum = (0..STEPS).fold(0, |sum, step| sum + black_box(step));
         let is_right = sum == STEPS * (STEPS - 1) / 2;
         u8::from(!(is_ready && is_right && CALLS.load(Ordering::Relaxed) > 0))
     })?;
-    let _ = succeeds("read", sys_read(read_fd, &mut [0; 1]))?;
+    let _ = succeeds("read", sys_read(pipe.read_fd, &mut [0; 1]))?;
     while sys_kill(pid, Signal::Interrupt) >= 0 {}
     expect(
         wait_for(pid)? == WaitStatus::Exited(0),
         "the child gets the right sum",
     )
+}
+
+fn handled_signal_interrupts_a_read() -> Result<(), Failure> {
+    respond(Signal::Terminate, &call_handler(count_call))?;
+    let reader = succeeds("getpid", sys_getpid())?;
+    let pipe = open_pipe()?;
+    // Only a signal that arrives during the read interrupts it.
+    let pid = spawn(|| {
+        loop {
+            let _ = sys_kill(reader, Signal::Terminate);
+        }
+    })?;
+    expect(
+        failed_with(sys_read(pipe.read_fd, &mut [0; 1]), Errno::Interrupted),
+        "read reports the interruption",
+    )?;
+    let _ = succeeds("kill", sys_kill(pid, Signal::Kill))?;
+    Ok(())
+}
+
+fn ignored_signal_does_not_interrupt_a_read() -> Result<(), Failure> {
+    respond(Signal::Terminate, &SignalAction::IGNORE)?;
+    let reader = succeeds("getpid", sys_getpid())?;
+    let pipe = open_pipe()?;
+    let pid = spawn(|| {
+        for _ in 0..MANY_SIGNALS {
+            let _ = sys_kill(reader, Signal::Terminate);
+        }
+        u8::from(sys_write(pipe.write_fd, b"x") != 1)
+    })?;
+    let length = succeeds("read", sys_read(pipe.read_fd, &mut [0; 1]))?;
+    expect(length == 1, "read waits for the byte")?;
+    expect(wait_for(pid)? == WaitStatus::Exited(0), "the child ends")
 }
 
 fn handler_can_hold_back_other_signals() -> Result<(), Failure> {

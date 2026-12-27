@@ -10,8 +10,7 @@ use crate::{loader, println};
 
 use super::context::{InterruptFrame, TaskStack};
 use super::fd::FdTable;
-use super::process::{Task, TaskState};
-use super::traits::TaskId;
+use super::process::{Task, TaskId, TaskState};
 
 /// Create a user-mode task that is ready to run the program in `file`.
 ///

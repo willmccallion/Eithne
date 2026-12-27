@@ -5,9 +5,12 @@ use kernel_core::signal::SignalState;
 
 use super::context::{InterruptFrame, TaskStack};
 use super::fd::FdTable;
-use super::traits::TaskId;
 use crate::arch::paging::AddressSpace;
 use crate::mm::heap_range::HeapRange;
+
+/// Tells tasks apart. No two tasks ever have the same one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskId(pub u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {

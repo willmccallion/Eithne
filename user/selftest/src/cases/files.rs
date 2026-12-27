@@ -14,6 +14,7 @@ pub const CASES: &[Case] = cases![
     written_bytes_are_read_back,
     append_writes_at_the_end,
     truncate_empties_a_file,
+    reading_past_a_new_end_finds_nothing,
     stat_reports_type_and_size,
     unlinked_files_are_gone,
     opening_a_missing_file_fails,
@@ -63,6 +64,15 @@ fn truncate_empties_a_file() -> Result<(), Failure> {
     write_file("/tmp/truncate", REPLACE, b"a long first version")?;
     write_file("/tmp/truncate", REPLACE, b"short")?;
     expect_contents("/tmp/truncate", b"short")
+}
+
+fn reading_past_a_new_end_finds_nothing() -> Result<(), Failure> {
+    let flags = OpenFlags::READ_WRITE | OpenFlags::CREATE;
+    let fd = succeeds("open", sys_open("/tmp/shortened", flags))?;
+    let _ = succeeds("write", sys_write(fd, b"a long first version"))?;
+    write_file("/tmp/shortened", REPLACE, b"short")?;
+    let length = succeeds("read", sys_read(fd, &mut [0; 8]))?;
+    expect(length == 0, "read reports the end of the file")
 }
 
 fn stat_reports_type_and_size() -> Result<(), Failure> {

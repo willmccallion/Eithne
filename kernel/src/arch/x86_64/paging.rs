@@ -34,7 +34,7 @@ impl PagePermissions {
     const fn entry_flags(self) -> EntryFlags {
         let mut flags = EntryFlags::USER;
         if self.writable {
-            flags = flags.with(EntryFlags::WRITABLE);
+            flags = flags.with(EntryFlags::MAY_WRITE);
         }
         if !self.executable {
             flags = flags.with(EntryFlags::NO_EXECUTE);
@@ -124,7 +124,8 @@ pub unsafe fn load_page_tables(cr3: PhysAddr) {
     unsafe { asm!("mov cr3, {}", in(reg) cr3.as_u64(), options(nostack, preserves_flags)) };
 }
 
-/// The memory of one process. Dropping it frees every page.
+/// The memory of one process. Dropping it frees every page that no other
+/// process shares.
 pub struct AddressSpace {
     cr3: PhysAddr,
 }
@@ -168,7 +169,7 @@ impl AddressSpace {
         let mut rest = source;
         while !rest.is_empty() {
             let offset = address.offset_in_page();
-            let page = self.page_to_read(address)?;
+            let page = self.own_page(address, EntryFlags::USER)?;
             let target = phys_to_virt(page).offset(offset as u64).as_mut_ptr();
             let (piece, later) = rest.split_at(rest.len().min(PAGE_SIZE - offset));
             // SAFETY: the piece fits on the page, which belongs to this address
@@ -189,8 +190,8 @@ impl AddressSpace {
         entry.clear();
         if old_entry.is_present() {
             flush_tlb_entry(address);
-            // SAFETY: only this address space mapped the page, until just now.
-            unsafe { frame::dealloc_frame(old_entry.target()) };
+            // SAFETY: this address space was an owner of the page until now.
+            unsafe { frame::release_frame(old_entry.target()) };
         }
     }
 
@@ -201,34 +202,54 @@ impl AddressSpace {
         with_memory(entry)
     }
 
-    /// The same as `page_to_read` for a page that the program may write to.
+    /// The same as `page_to_read` for a page that the program may write to. If
+    /// the page is shared, this address space gets a copy of its own.
     pub fn page_to_write(&mut self, address: VirtAddr) -> Result<PhysAddr, MapError> {
-        let entry = self
-            .user_entry_mut(address)
-            .filter(|entry| entry.contains(EntryFlags::WRITABLE))
-            .ok_or(MapError::NotMapped)?;
-        with_memory(entry)
+        self.own_page(address, EntryFlags::MAY_WRITE)
     }
 
-    /// A new address space with a copy of every user page.
-    pub fn duplicate(&self) -> Result<Self, MapError> {
+    /// The frame behind the user page that covers `address`, which has all of
+    /// `flags`. No other address space uses the frame from here on.
+    fn own_page(&mut self, address: VirtAddr, flags: EntryFlags) -> Result<PhysAddr, MapError> {
+        let entry = self
+            .user_entry_mut(address)
+            .filter(|entry| entry.contains(flags))
+            .ok_or(MapError::NotMapped)?;
+        let page = with_own_memory(entry)?;
+        flush_tlb_entry(address);
+        Ok(page)
+    }
+
+    /// A new address space with the same contents. The two share each page
+    /// until one of them writes to it.
+    pub fn duplicate(&mut self) -> Result<Self, MapError> {
         let mut copy = Self::new()?;
         self.walk(&mut |node| {
             let Node::Page(address, entry) = node else {
                 return Ok(());
             };
             let copied_entry = copy.empty_entry(address)?;
-            *copied_entry = if entry.is_present() {
-                let page = frame::alloc_frame().ok_or(MapError::OutOfMemory)?;
-                // SAFETY: the new frame is unused.
-                unsafe { copy_frame(entry.target(), page) };
-                entry.with_target(page)
-            } else {
-                entry
-            };
+            if entry.is_present() {
+                frame::share_frame(entry.target()).ok_or(MapError::OutOfMemory)?;
+            }
+            *copied_entry = entry.without(EntryFlags::WRITABLE);
+            Ok(())
+        })?;
+        copy.walk(&mut |node| {
+            if let Node::Page(address, _) = node {
+                self.notice_writes(address);
+            }
             Ok(())
         })?;
         Ok(copy)
+    }
+
+    /// Make the CPU report the next write to the user page at `address`.
+    fn notice_writes(&mut self, address: VirtAddr) {
+        if let Some(entry) = self.user_entry_mut(address) {
+            *entry = entry.without(EntryFlags::WRITABLE);
+            flush_tlb_entry(address);
+        }
     }
 
     /// The entry of the user page at `address`, if there is one.
@@ -296,13 +317,13 @@ impl Drop for AddressSpace {
                 Node::Page(_, entry) => entry.target(),
                 Node::Table(table) => table,
             };
-            // SAFETY: only this address space maps the frame. The scheduler and
-            // exec load other tables before they drop one.
-            unsafe { frame::dealloc_frame(frame) };
+            // SAFETY: this address space is an owner of the frame. The scheduler
+            // and exec load other tables before they drop one.
+            unsafe { frame::release_frame(frame) };
             Ok(())
         });
         // SAFETY: as above.
-        unsafe { frame::dealloc_frame(self.cr3) };
+        unsafe { frame::release_frame(self.cr3) };
     }
 }
 
@@ -310,9 +331,26 @@ impl Drop for AddressSpace {
 fn with_memory(entry: &mut Entry<Pt>) -> Result<PhysAddr, MapError> {
     if !entry.is_present() {
         let page = frame::alloc_zeroed_frame().ok_or(MapError::OutOfMemory)?;
-        *entry = entry.with_target(page).with(EntryFlags::PRESENT);
+        *entry = entry.with_own_page(page);
     }
     Ok(entry.target())
+}
+
+/// The same as `with_memory`, but the page gets a frame of its own if it shares
+/// one.
+fn with_own_memory(entry: &mut Entry<Pt>) -> Result<PhysAddr, MapError> {
+    let page = with_memory(entry)?;
+    if !frame::is_shared(page) {
+        *entry = entry.with_own_page(page);
+        return Ok(page);
+    }
+    let copy = frame::alloc_frame().ok_or(MapError::OutOfMemory)?;
+    // SAFETY: the new frame is unused.
+    unsafe { copy_frame(page, copy) };
+    *entry = entry.with_own_page(copy);
+    // SAFETY: the entry was what made this address space an owner.
+    unsafe { frame::release_frame(page) };
+    Ok(copy)
 }
 
 /// Copy the contents of one frame to another.

@@ -71,7 +71,8 @@ impl UserSlice {
     ) -> Result<usize, Errno> {
         self.for_each_piece(&mut |piece| {
             let start = piece.locate(AddressSpace::page_to_read)?;
-            // SAFETY: as in `write_with`.
+            // SAFETY: the calling program is waiting for this call, and any
+            // other that shares the page gets a copy before it writes.
             take(unsafe { slice::from_raw_parts(start, piece.length) })
         })
     }

@@ -13,6 +13,7 @@ mod drivers;
 mod fs;
 mod mm;
 mod panic;
+mod power;
 mod process;
 mod sched;
 mod sync;

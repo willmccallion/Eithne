@@ -9,6 +9,7 @@ mod allocator;
 pub mod file;
 pub mod io;
 pub mod memory;
+pub mod power;
 pub mod process;
 pub mod program;
 pub mod signal;

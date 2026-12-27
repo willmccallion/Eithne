@@ -1,8 +1,9 @@
 //! Address spaces: the kernel's own mappings and those of each process.
 //!
-//! The kernel maps all physical memory in the upper half, and its own image also
-//! where UEFI loaded it. Every process shares that, and keeps its own memory in
-//! top-level slots that are left empty.
+//! The kernel maps all physical memory in the upper half. Its own image and what
+//! is left of the firmware are also mapped in place, which is where they are
+//! physically. Every process shares that, and keeps its own memory in top-level
+//! slots that are left empty.
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -405,25 +406,23 @@ pub unsafe fn add_direct_map() {
     unsafe { load_page_tables(kernel_cr3()) };
 }
 
-/// Drop the mappings that UEFI set up, except for those of the kernel's image.
+/// Drop the mappings that UEFI set up, except for those of `regions`, which
+/// include the kernel's image.
 ///
 /// # Safety
-/// Nothing may use those mappings, not even for the current stack, and there
-/// must be no tasks yet.
-pub unsafe fn keep_only_image(image: &MemoryRegion) -> Result<(), MapError> {
-    let mut image_map = PageTable::<Pml4>::EMPTY;
-    for page in pages(same_address(image.start), same_address(image.end())) {
-        let entry = image_map
-            .table_or_new(page, KERNEL_TABLES)?
-            .table_or_new(page, KERNEL_TABLES)?
-            .table_or_new(page, KERNEL_TABLES)?
-            .entry_mut(page);
-        *entry = Entry::new(PhysAddr::new(page.as_u64()), KERNEL_TABLES);
+/// Nothing may use the other mappings, not even for the current stack, and
+/// there must be no tasks yet.
+pub unsafe fn keep_only_in_place<'a>(
+    regions: impl Iterator<Item = &'a MemoryRegion>,
+) -> Result<(), MapError> {
+    let mut kept_map = PageTable::<Pml4>::EMPTY;
+    for region in regions {
+        map_in_place(&mut kept_map, region)?;
     }
 
     // SAFETY: nothing else uses the table before the first task.
     let pml4 = unsafe { PageTable::<Pml4>::at_mut(kernel_cr3()) };
-    for (start, entry) in lower_half(&image_map) {
+    for (start, entry) in lower_half(&kept_map) {
         *pml4.entry_mut(start) = entry;
     }
     // SAFETY: the table is in use already. This makes the CPU forget what it
@@ -432,13 +431,25 @@ pub unsafe fn keep_only_image(image: &MemoryRegion) -> Result<(), MapError> {
     Ok(())
 }
 
-/// Where the kernel's image is mapped, which is where it is physically.
+/// Map a region where it is physically.
+fn map_in_place(pml4: &mut PageTable<Pml4>, region: &MemoryRegion) -> Result<(), MapError> {
+    for page in pages(same_address(region.start), same_address(region.end())) {
+        let entry = pml4
+            .table_or_new(page, KERNEL_TABLES)?
+            .table_or_new(page, KERNEL_TABLES)?
+            .table_or_new(page, KERNEL_TABLES)?
+            .entry_mut(page);
+        *entry = Entry::new(PhysAddr::new(page.as_u64()), KERNEL_TABLES);
+    }
+    Ok(())
+}
+
 const fn same_address(address: PhysAddr) -> VirtAddr {
     VirtAddr::new(address.as_u64())
 }
 
 /// The top-level entries of the half that is for programs, and in which the
-/// kernel has only its image.
+/// kernel has only what is mapped in place.
 fn lower_half(table: &PageTable<Pml4>) -> impl Iterator<Item = (VirtAddr, Entry<Pml4>)> {
     table
         .entries_from(VirtAddr::new(0))

@@ -115,6 +115,17 @@ fn mistakes_are_explained() -> Result<(), BootError> {
 }
 
 #[test]
+fn poweroff_stops_the_machine() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    let outcome = machine.run("poweroff");
+    assert!(
+        matches!(outcome, Err(BootError::Stopped { .. })),
+        "{outcome:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn ctrl_c_is_not_lost_while_a_command_runs() -> Result<(), BootError> {
     let mut machine = Machine::boot_to_prompt()?;
     machine.type_text("ls")?;

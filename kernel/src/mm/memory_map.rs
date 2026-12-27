@@ -1,7 +1,7 @@
 //! What the firmware says about the machine's memory.
 
 use uefi::boot::MemoryType;
-use uefi::mem::memory_map::{MemoryDescriptor, MemoryMap};
+use uefi::mem::memory_map::{MemoryAttribute, MemoryDescriptor, MemoryMap};
 
 use super::addr::{MemoryRegion, PhysAddr};
 use crate::arch::paging::INITIAL_MAP_END;
@@ -38,6 +38,14 @@ pub fn firmware_regions(map: &impl MemoryMap) -> impl Iterator<Item = MemoryRegi
             MemoryType::BOOT_SERVICES_DATA,
         ],
     )
+}
+
+/// What the firmware needs for the services that it still offers to a running
+/// kernel, which can include the memory of devices.
+pub fn runtime_regions(map: &impl MemoryMap) -> impl Iterator<Item = MemoryRegion> + Clone {
+    map.entries()
+        .filter(|descriptor| descriptor.att.contains(MemoryAttribute::RUNTIME))
+        .map(region_of)
 }
 
 /// The memory of these types that the kernel can use, as regions that are not

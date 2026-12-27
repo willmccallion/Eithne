@@ -283,9 +283,6 @@ const USER_RFLAGS: u64 = 0x202;
 const USER_TASK_VECTOR: u64 = 0xFD;
 
 fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
-    use crate::mm::addr::phys_to_virt;
-    use crate::mm::frame;
-    use crate::mm::page::PAGE_SIZE;
     use crate::sched::context::{InterruptFrame, TaskStack};
     use crate::sched::process::{Task, TaskState};
 
@@ -334,45 +331,31 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
         None => return Err(Errno::NoMemory),
     };
 
-    // Allocate child kernel stack.
-    let kernel_stack_pages = TaskStack::STACK_PAGES;
-    let Some(kstack_phys) = frame::alloc_pages(crate::mm::page::pages_to_order(kernel_stack_pages))
-    else {
-        return Err(Errno::NoMemory);
-    };
-    let kstack_base = phys_to_virt(kstack_phys);
-    let kstack_top = kstack_base.offset((kernel_stack_pages * PAGE_SIZE) as u64);
-
-    // Copy the parent's SyscallFrame to the top of the child's kernel stack
-    // as an InterruptFrame (same layout). Set child's RAX = 0 (fork returns 0 in child).
-    let child_frame_ptr = (kstack_top.as_u64() - core::mem::size_of::<InterruptFrame>() as u64)
-        as *mut InterruptFrame;
-    unsafe {
-        child_frame_ptr.write(InterruptFrame {
-            r15: parent_frame.r15,
-            r14: parent_frame.r14,
-            r13: parent_frame.r13,
-            r12: parent_frame.r12,
-            r11: parent_frame.r11,
-            r10: parent_frame.r10,
-            r9: parent_frame.r9,
-            r8: parent_frame.r8,
-            rbp: parent_frame.rbp,
-            rdi: parent_frame.rdi,
-            rsi: parent_frame.rsi,
-            rdx: parent_frame.rdx,
-            rcx: parent_frame.rcx,
-            rbx: parent_frame.rbx,
-            rax: 0, // child gets 0 from fork
-            vector: USER_TASK_VECTOR,
-            error_code: 0,
-            rip: parent_frame.rip,
-            cs: USER_CS.into(),
-            rflags: USER_RFLAGS,
-            rsp: parent_frame.rsp,
-            ss: USER_DS.into(),
-        });
-    }
+    let child_stack = TaskStack::allocate().ok_or(Errno::NoMemory)?;
+    let child_rsp = child_stack.place_frame(InterruptFrame {
+        r15: parent_frame.r15,
+        r14: parent_frame.r14,
+        r13: parent_frame.r13,
+        r12: parent_frame.r12,
+        r11: parent_frame.r11,
+        r10: parent_frame.r10,
+        r9: parent_frame.r9,
+        r8: parent_frame.r8,
+        rbp: parent_frame.rbp,
+        rdi: parent_frame.rdi,
+        rsi: parent_frame.rsi,
+        rdx: parent_frame.rdx,
+        rcx: parent_frame.rcx,
+        rbx: parent_frame.rbx,
+        rax: 0, // child gets 0 from fork
+        vector: USER_TASK_VECTOR,
+        error_code: 0,
+        rip: parent_frame.rip,
+        cs: USER_CS.into(),
+        rflags: USER_RFLAGS,
+        rsp: parent_frame.rsp,
+        ss: USER_DS.into(),
+    });
 
     // Build child Task and add to scheduler.
     let Some(child_id) = crate::sched::alloc_id() else {
@@ -382,11 +365,10 @@ fn fork(parent_frame: &SyscallFrame) -> SyscallResult {
     let child_task = Task {
         id: child_id,
         state: TaskState::Ready,
-        saved_rsp: child_frame_ptr as u64,
-        stack: TaskStack::from_raw(kstack_base, kernel_stack_pages),
+        saved_rsp: child_rsp,
+        stack: child_stack,
         name: "forked",
         aspace: Some(child_aspace),
-        kstack_top: kstack_top.as_u64(),
         fd_table: Some(child_fdt),
         parent: Some(parent_id),
         exit_code: None,

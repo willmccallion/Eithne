@@ -7,9 +7,10 @@
 use core::ptr;
 use core::sync::atomic::{Ordering, fence};
 
-use crate::mm::addr::{PhysAddr, VirtAddr, phys_to_virt, virt_to_phys};
+use kernel_core::buddy::Order;
+
+use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt, virt_to_phys};
 use crate::mm::frame;
-use crate::mm::page::{PAGE_SIZE, pages_to_order};
 
 /// Virtqueue descriptor (16 bytes).
 #[repr(C)]
@@ -118,9 +119,9 @@ impl SplitVirtqueue {
         let avail_pages = avail_size.div_ceil(PAGE_SIZE);
         let used_pages = used_size.div_ceil(PAGE_SIZE);
 
-        let desc_phys = frame::alloc_pages(pages_to_order(desc_pages))?;
-        let avail_phys = frame::alloc_pages(pages_to_order(avail_pages))?;
-        let used_phys = frame::alloc_pages(pages_to_order(used_pages))?;
+        let desc_phys = frame::alloc_pages(Order::containing(desc_pages)?)?;
+        let avail_phys = frame::alloc_pages(Order::containing(avail_pages)?)?;
+        let used_phys = frame::alloc_pages(Order::containing(used_pages)?)?;
 
         let desc_virt = phys_to_virt(desc_phys);
         let avail_virt = phys_to_virt(avail_phys);

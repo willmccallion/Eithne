@@ -1,7 +1,7 @@
 extern crate alloc;
 use alloc::string::String;
 
-use super::context::TaskStack;
+use super::context::{InterruptFrame, TaskStack};
 use super::traits::TaskId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,8 +22,6 @@ pub struct Task {
     /// User-mode address space.  None for kernel threads.
     #[cfg(target_arch = "x86_64")]
     pub aspace: Option<crate::arch::x86_64::KernelAddressSpace>,
-    /// Top of this task's kernel stack; used to update SYSCALL_KSTACK_TOP on switch.
-    pub kstack_top: u64,
     /// Per-process file descriptor table. None for kernel threads.
     pub fd_table: Option<super::fd::FdTable>,
     /// Parent task ID (None for the init process and kernel threads).
@@ -40,14 +38,12 @@ pub struct Task {
 
 impl Task {
     pub fn new(id: TaskId, name: &'static str, entry_fn: fn() -> !) -> Option<Self> {
-        let stack = TaskStack::new_for_fn(entry_fn)?;
-        let initial_rsp = stack.initial_rsp;
-        let kstack_top = stack.kstack_top;
+        let stack = TaskStack::allocate()?;
+        let first_frame = InterruptFrame::for_kernel_thread(entry_fn, stack.top());
         Some(Self {
             id,
             state: TaskState::Ready,
-            saved_rsp: initial_rsp,
-            kstack_top,
+            saved_rsp: stack.place_frame(first_frame),
             stack,
             name,
             #[cfg(target_arch = "x86_64")]

@@ -82,7 +82,7 @@ impl RoundRobinScheduler {
         next.state = TaskState::Running;
         self.ticks_remaining = TIMESLICE;
         let new_rsp = next.saved_rsp;
-        let new_kstack_top = next.kstack_top;
+        let new_kstack_top = next.stack.top().as_u64();
         let new_cr3 = Self::task_cr3(&next);
 
         let old_rsp_ptr: *mut u64 = if let Some(mut prev) = self.current.take() {
@@ -124,7 +124,7 @@ impl RoundRobinScheduler {
         next.state = TaskState::Running;
         self.ticks_remaining = TIMESLICE;
         let new_rsp = next.saved_rsp;
-        let new_kstack_top = next.kstack_top;
+        let new_kstack_top = next.stack.top().as_u64();
         let new_cr3 = Self::task_cr3(&next);
 
         if let Some(mut prev) = self.current.take() {

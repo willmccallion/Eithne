@@ -7,9 +7,10 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
 
-use super::addr::PhysAddr;
+use kernel_core::buddy::Order;
+
+use super::addr::{PAGE_SIZE, PhysAddr};
 use super::frame;
-use super::page::PAGE_SIZE;
 use crate::sync::Spinlock;
 
 /// Size classes: power-of-two from 8 to 2048.
@@ -32,6 +33,17 @@ const fn size_class_index(layout: Layout) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+/// The block of pages for a layout too large for slabs, or None if no block
+/// is large enough. Blocks are aligned to their own size.
+const fn block_order(layout: Layout) -> Option<Order> {
+    let size = if layout.size() > layout.align() {
+        layout.size()
+    } else {
+        layout.align()
+    };
+    Order::containing(size.div_ceil(PAGE_SIZE))
 }
 
 /// Free object node stored inline in unused slab slots.
@@ -132,28 +144,20 @@ impl KernelHeapAllocator {
 unsafe impl GlobalAlloc for KernelHeapAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if let Some(idx) = size_class_index(layout) {
-            // Small: slab cache
-            self.caches[idx].lock().alloc()
-        } else if layout.size() <= PAGE_SIZE {
-            // Fits in one page but doesn't match a slab size class
-            frame::alloc_frame().map_or(ptr::null_mut(), |addr| addr.as_u64() as *mut u8)
-        } else {
-            // Large: round up to pages, use buddy allocator
-            let pages = layout.size().div_ceil(PAGE_SIZE);
-            let order = pages.next_power_of_two().trailing_zeros() as usize;
-            frame::alloc_pages(order).map_or(ptr::null_mut(), |addr| addr.as_u64() as *mut u8)
+            return self.caches[idx].lock().alloc();
         }
+        block_order(layout)
+            .and_then(frame::alloc_pages)
+            .map_or(ptr::null_mut(), |addr| addr.as_u64() as *mut u8)
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         if let Some(idx) = size_class_index(layout) {
             self.caches[idx].lock().dealloc(ptr);
-        } else if layout.size() <= PAGE_SIZE {
-            frame::dealloc_frame(PhysAddr::new(ptr as u64));
-        } else {
-            let pages = layout.size().div_ceil(PAGE_SIZE);
-            let order = pages.next_power_of_two().trailing_zeros() as usize;
-            frame::dealloc_pages(PhysAddr::new(ptr as u64), order);
+        } else if let Some(order) = block_order(layout) {
+            // SAFETY: `alloc` took this block with the same layout, and the
+            // caller is done with it.
+            unsafe { frame::dealloc_pages(PhysAddr::new(ptr as u64), order) };
         }
     }
 }

@@ -5,16 +5,19 @@
 //!
 //! - **Preempted tasks**: `isr_common` built the frame; `check_resched` swaps
 //!   RSP before the `iretq` at the end of `isr_common`.
-//! - **New tasks**: `TaskStack::new_for_fn` builds a synthetic frame pointing
-//!   at the entry function with interrupts enabled.
+//! - **New tasks**: `TaskStack::place_frame` writes a synthetic frame pointing
+//!   at the entry point with interrupts enabled.
 //! - **Cooperative yield**: `yield_now` builds a synthetic frame (resume label
 //!   = the instruction after `yield_now` returns), saves RSP, loads the next
 //!   task's RSP, and falls into `sched_iretq_exit`.
 
 use core::arch::global_asm;
 
-use crate::mm::page::PAGE_SIZE;
-use crate::mm::{VirtAddr, addr::virt_to_phys, frame};
+use kernel_core::buddy::Order;
+
+use crate::arch::x86_64::gdt::KERNEL_CS;
+use crate::mm::addr::{PAGE_SIZE, PhysAddr, VirtAddr, phys_to_virt};
+use crate::mm::frame;
 
 #[repr(C)]
 pub struct InterruptFrame {
@@ -44,92 +47,72 @@ pub struct InterruptFrame {
 }
 
 /// RFLAGS for a new kernel thread: IF=1 + reserved bit 1.
-pub const RFLAGS_KERNEL_IF: u64 = 0x202;
+const RFLAGS_KERNEL_IF: u64 = 0x202;
 
+impl InterruptFrame {
+    /// The frame a kernel thread starts from, with interrupts enabled.
+    pub fn for_kernel_thread(entry_fn: fn() -> !, stack_top: VirtAddr) -> Self {
+        Self {
+            r15: 0,
+            r14: 0,
+            r13: 0,
+            r12: 0,
+            r11: 0,
+            r10: 0,
+            r9: 0,
+            r8: 0,
+            rbp: 0,
+            rdi: 0,
+            rsi: 0,
+            rdx: 0,
+            rcx: 0,
+            rbx: 0,
+            rax: 0,
+            vector: 0xFF,
+            error_code: 0,
+            rip: entry_fn as usize as u64,
+            cs: KERNEL_CS.into(),
+            rflags: RFLAGS_KERNEL_IF,
+            rsp: stack_top.as_u64(),
+            ss: 0,
+        }
+    }
+}
+
+/// A task's kernel stack, freed when dropped.
 pub struct TaskStack {
-    base: VirtAddr,
-    pages: usize,
-    pub initial_rsp: u64,
-    /// Top of the kernel stack (physical frame base + size).
-    pub kstack_top: u64,
-    /// Whether this TaskStack owns the frames (should free on drop).
-    owns_frames: bool,
+    bottom: PhysAddr,
 }
 
 impl TaskStack {
-    pub const STACK_PAGES: usize = 16;
+    const PAGES: usize = 16;
 
-    pub fn new_for_fn(entry_fn: fn() -> !) -> Option<Self> {
-        use crate::mm::page::pages_to_order;
-
-        // KERNEL_CS is only defined for x86_64; on other archs the scheduler
-        // stubs don't use this path.
-        #[cfg(target_arch = "x86_64")]
-        let kernel_cs: u64 = 0x08; // matches gdt::KERNEL_CS
-        let pages = Self::STACK_PAGES;
-        let phys = frame::alloc_pages(pages_to_order(pages))?;
-        let base = VirtAddr::new(crate::mm::addr::phys_to_virt(phys).as_u64());
-        let top = base.offset((pages * PAGE_SIZE) as u64);
-        let frame_ptr =
-            (top.as_u64() - core::mem::size_of::<InterruptFrame>() as u64) as *mut InterruptFrame;
-        unsafe {
-            frame_ptr.write(InterruptFrame {
-                r15: 0,
-                r14: 0,
-                r13: 0,
-                r12: 0,
-                r11: 0,
-                r10: 0,
-                r9: 0,
-                r8: 0,
-                rbp: 0,
-                rdi: 0,
-                rsi: 0,
-                rdx: 0,
-                rcx: 0,
-                rbx: 0,
-                rax: 0,
-                vector: 0xFF,
-                error_code: 0,
-                rip: entry_fn as usize as u64,
-                cs: kernel_cs,
-                rflags: RFLAGS_KERNEL_IF,
-                rsp: top.as_u64(),
-                ss: 0,
-            });
-        }
-        Some(Self {
-            base,
-            pages,
-            initial_rsp: frame_ptr as u64,
-            kstack_top: top.as_u64(),
-            owns_frames: true,
-        })
+    pub fn allocate() -> Option<Self> {
+        let bottom = frame::alloc_pages(Order::containing(Self::PAGES)?)?;
+        Some(Self { bottom })
     }
 
-    /// Build a TaskStack wrapper around an already-allocated kernel stack.
-    ///
-    /// Used by user-mode task creation, which allocates and initialises the
-    /// stack itself.  `from_raw` does NOT write an InterruptFrame.
-    pub const fn from_raw(base: VirtAddr, pages: usize) -> Self {
-        let top = base.offset((pages * PAGE_SIZE) as u64);
-        Self {
-            base,
-            pages,
-            initial_rsp: 0, // not used for user tasks
-            kstack_top: top.as_u64(),
-            owns_frames: true,
-        }
+    /// The first address past the stack, which grows down from there.
+    pub fn top(&self) -> VirtAddr {
+        phys_to_virt(self.bottom).offset((Self::PAGES * PAGE_SIZE) as u64)
+    }
+
+    /// Place the frame a new task starts from at the top of its stack.
+    /// Returns the RSP to resume it with.
+    pub fn place_frame(&self, frame: InterruptFrame) -> u64 {
+        let rsp = self.top().as_u64() - size_of::<InterruptFrame>() as u64;
+        // SAFETY: the stack is mapped, larger than a frame and not in use yet.
+        unsafe { (rsp as *mut InterruptFrame).write(frame) };
+        rsp
     }
 }
 
 impl Drop for TaskStack {
     fn drop(&mut self) {
-        use crate::mm::page::pages_to_order;
-
-        if self.owns_frames {
-            let phys = virt_to_phys(self.base);
-            frame::dealloc_pages(phys, pages_to_order(self.pages));
+        if let Some(order) = Order::containing(Self::PAGES) {
+            // SAFETY: `allocate` took the block with this order, and only a
+            // task that no longer runs is dropped.
+            unsafe { frame::dealloc_pages(self.bottom, order) };
         }
     }
 }

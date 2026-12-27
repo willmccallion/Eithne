@@ -8,6 +8,7 @@ use core::ptr;
 
 use crate::arch::x86_64::paging::{AddressSpace, MapError, PagePermissions};
 use crate::mm::addr::{PAGE_SIZE, VirtAddr, phys_to_virt};
+use crate::mm::heap_range::HeapRange;
 
 use super::parser::{Elf64Info, Elf64Phdr, ElfParseError, PF_W, PF_X, R_X86_64_RELATIVE};
 
@@ -36,8 +37,7 @@ pub struct LoadedElf {
     pub aspace: AddressSpace,
     pub entry_point: u64,
     pub stack_top: u64,
-    /// Initial program break: page-aligned end of the last PT_LOAD segment.
-    pub brk: u64,
+    pub heap: HeapRange,
 }
 
 /// Number of pages for the user stack (64 KiB).
@@ -76,11 +76,6 @@ pub fn load_elf(elf: &Elf64Info<'_>) -> Result<LoadedElf, ElfLoadError> {
     // Apply relocations for PIE binaries.
     apply_relocations(&aspace, elf, reloc_offset)?;
 
-    // Compute initial program break: page-aligned end of the last segment.
-    let page_mask = PAGE_SIZE as u64 - 1;
-    let initial_brk = (user_base + seg_end + page_mask) & !page_mask;
-
-    // Map user stack.
     let stack_top = user_base + USER_STACK_OFFSET;
     let stack_bottom = stack_top - (USER_STACK_PAGES * PAGE_SIZE) as u64;
     for i in 0..USER_STACK_PAGES {
@@ -88,13 +83,18 @@ pub fn load_elf(elf: &Elf64Info<'_>) -> Result<LoadedElf, ElfLoadError> {
         let _ = aspace.map_zeroed_page(page_virt, PagePermissions::READ_WRITE)?;
     }
 
+    // One page stays unmapped, so that a stack overflow cannot reach the heap.
+    let heap = HeapRange::new(
+        VirtAddr::new(user_base + seg_end).align_up(PAGE_SIZE as u64),
+        VirtAddr::new(stack_bottom - PAGE_SIZE as u64),
+    );
     let entry_point = elf.entry_point() + reloc_offset;
 
     Ok(LoadedElf {
         aspace,
         entry_point,
         stack_top,
-        brk: initial_brk,
+        heap,
     })
 }
 

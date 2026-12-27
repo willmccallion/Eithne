@@ -1,6 +1,7 @@
 //! The test cases, grouped by the part of the kernel they exercise.
 
 mod files;
+mod memory;
 mod pipes;
 mod processes;
 
@@ -20,4 +21,4 @@ macro_rules! cases {
 }
 use cases;
 
-pub const SUITES: &[&[Case]] = &[files::CASES, pipes::CASES, processes::CASES];
+pub const SUITES: &[&[Case]] = &[files::CASES, memory::CASES, pipes::CASES, processes::CASES];

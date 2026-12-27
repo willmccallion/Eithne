@@ -83,6 +83,6 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
         parent: None,
         signals: Some(SignalState::new()),
         cwd: Some(String::from("/")),
-        brk: loaded.brk,
+        heap: Some(loaded.heap),
     })
 }

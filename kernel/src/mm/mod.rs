@@ -2,6 +2,7 @@ pub mod addr;
 pub mod boot_info;
 pub mod frame;
 pub mod heap;
+pub mod heap_range;
 pub mod layout;
 
 pub use addr::{PhysAddr, VirtAddr, set_higher_half_offset};

@@ -6,6 +6,7 @@ use super::fd::FdTable;
 use super::traits::TaskId;
 use crate::arch::x86_64::AddressSpace;
 use crate::ipc::signal::SignalState;
+use crate::mm::heap_range::HeapRange;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
@@ -33,8 +34,8 @@ pub struct Task {
     pub signals: Option<SignalState>,
     /// Current working directory. None for kernel threads.
     pub cwd: Option<String>,
-    /// Current program break (end of heap). 0 for kernel threads.
-    pub brk: u64,
+    /// The memory that brk manages. None for kernel threads.
+    pub heap: Option<HeapRange>,
 }
 
 impl Task {
@@ -53,7 +54,7 @@ impl Task {
             parent: None,
             signals: None,
             cwd: None,
-            brk: 0,
+            heap: None,
         })
     }
 }

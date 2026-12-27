@@ -4,7 +4,7 @@
 #   make           - build the kernel, the user programs and the boot image
 #   make run       - boot in QEMU with the console in this terminal
 #   make run-gui   - boot in QEMU with a framebuffer window
-#   make check     - check formatting, lint every crate and run the host tests
+#   make check     - check formatting, lints, host tests and the kernel's size
 #   make test      - run the host tests
 #   make boot-test - boot in QEMU, run the self-test and type into the shell
 #   make clean     - remove all build output
@@ -19,6 +19,8 @@ USER_BUILD   := --target x86_64-unknown-none $(CARGO_FLAGS) \
 
 BUILD_DIR    := target
 KERNEL_EFI   := $(BUILD_DIR)/x86_64-unknown-uefi/release/eithne.efi
+# Lower this when the kernel shrinks. Raise it only for code worth the space.
+KERNEL_MAX_BYTES := 131072
 USER_BIN_DIR := $(BUILD_DIR)/x86_64-unknown-none/release
 
 # Boot images: the same system with a different first program.
@@ -40,7 +42,7 @@ QEMU         := qemu-system-x86_64 \
                 -net none \
                 -echr $(QEMU_ESCAPE)
 
-.PHONY: all kernel user esp run run-gui check fmt-check clippy test \
+.PHONY: all kernel user esp run run-gui check fmt-check clippy test size-check \
         boot-test clean
 
 all: esp
@@ -75,7 +77,7 @@ run-gui: esp $(DISK_IMG)
 	@echo "==> Press Ctrl-B X to exit QEMU"
 	$(QEMU) -serial stdio -vga std
 
-check: fmt-check clippy test
+check: fmt-check clippy test size-check
 
 fmt-check:
 	$(CARGO) fmt --all --check
@@ -88,6 +90,11 @@ clippy:
 
 test:
 	$(CARGO) test
+
+size-check: kernel
+	@size=$$(wc -c < $(KERNEL_EFI)); \
+	echo "kernel: $$size of $(KERNEL_MAX_BYTES) bytes"; \
+	test $$size -le $(KERNEL_MAX_BYTES)
 
 boot-test: esp $(DISK_IMG)
 	OVMF_X64=$(OVMF) $(CARGO) test -p boot-tests

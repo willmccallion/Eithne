@@ -130,7 +130,6 @@ pub fn pipe_create() -> Option<(PipeHandle, PipeHandle)> {
 /// Returns 0 (EOF) when all writers have closed.
 pub fn pipe_read(id: PipeId, buf: &mut [u8]) -> Result<usize, Errno> {
     loop {
-        // Phase 1: Try to read under the PIPES lock.
         let wake_tid: Option<u64>;
         {
             let table = PIPES.get().ok_or(Errno::Io)?;
@@ -158,12 +157,10 @@ pub fn pipe_read(id: PipeId, buf: &mut [u8]) -> Result<usize, Errno> {
             let my_tid = sched::current_task_id().ok_or(Errno::Io)?;
             pipe.blocked_reader = Some(my_tid.0);
         }
-        // PIPES lock is dropped.
 
-        // Phase 2: Block, re-checking under scheduler lock → PIPES lock.
-        // The condition closure runs with the scheduler's IrqSpinlock held
-        // (interrupts disabled). Acquiring the PIPES lock inside is safe
-        // because the lock ordering is scheduler → PIPES.
+        // This checks again with the scheduler locked, so a write in between is
+        // not missed. PIPES may be locked while the scheduler is, never the
+        // other way round.
         sched::block_current_if_interruptible(|| {
             let Some(table) = PIPES.get() else {
                 return false;
@@ -184,7 +181,6 @@ pub fn pipe_write(id: PipeId, buf: &[u8]) -> Result<usize, Errno> {
     let mut written = 0;
 
     while written < buf.len() {
-        // Phase 1: Try to write under the PIPES lock.
         let wake_tid: Option<u64>;
         {
             let table = PIPES.get().ok_or(Errno::Io)?;
@@ -215,9 +211,7 @@ pub fn pipe_write(id: PipeId, buf: &[u8]) -> Result<usize, Errno> {
             let my_tid = sched::current_task_id().ok_or(Errno::Io)?;
             pipe.blocked_writer = Some(my_tid.0);
         }
-        // PIPES lock dropped.
 
-        // Phase 2: Block until space is available.
         sched::block_current_if_interruptible(|| {
             let Some(table) = PIPES.get() else {
                 return false;

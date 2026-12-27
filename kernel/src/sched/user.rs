@@ -25,7 +25,6 @@ const USER_RFLAGS: u64 = 0x202; // IF=1, reserved=1
 ///
 /// Returns `None` on parse/load failure or OOM.
 pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]) -> Option<Task> {
-    // 1. Parse ELF.
     let elf = match Elf64Info::parse(elf_data) {
         Ok(e) => e,
         Err(e) => {
@@ -34,7 +33,6 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
         }
     };
 
-    // 2. Load segments into a new address space.
     let loaded = match loader::load_elf(&elf) {
         Ok(l) => l,
         Err(e) => {
@@ -43,10 +41,7 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
         }
     };
 
-    // 3. Allocate a kernel stack for this task (used during syscall/interrupt).
     let stack = TaskStack::allocate()?;
-
-    // 4. Write the initial InterruptFrame at the top of the kernel stack.
     let saved_rsp = stack.place_frame(InterruptFrame {
         r15: 0,
         r14: 0,
@@ -77,7 +72,6 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
         loaded.entry_point, loaded.stack_top
     );
 
-    // 5. Build the Task.
     Some(Task {
         id,
         state: TaskState::Ready,

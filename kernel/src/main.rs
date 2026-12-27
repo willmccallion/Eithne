@@ -214,18 +214,11 @@ fn kernel_main(
 ) {
     println!("[eithne] entering kernel_main");
 
-    // 1. Memory management (frame allocator + heap).
     mm::init(boot_info);
-
-    // 2. PCI bus enumeration (I/O ports only — no MMIO yet).
-    //    Must happen before init_higher_half so we know the max BAR address
-    //    and can map enough physical address space for PCI MMIO regions.
     drivers::pci::init();
 
-    // 3. Higher-half direct map: all physical memory at KERNEL_VIRT_BASE.
-    //    Must happen before init_interrupts so GDT/IDT pointers are stable.
-    //    Cover RAM, GOP framebuffer, and PCI MMIO BARs (which OVMF may
-    //    place above 4 GiB for 64-bit BARs).
+    // The direct map also has to cover the framebuffer and the PCI device
+    // memory, which the firmware may place above 4 GiB.
     let mut max_phys = boot_info.max_phys_addr.as_u64();
     if let Some(fb) = fb_info {
         max_phys = max_phys.max(fb.base + fb.size as u64);
@@ -233,49 +226,33 @@ fn kernel_main(
     max_phys = max_phys.max(drivers::pci::max_bar_address());
     arch::init_higher_half(max_phys);
     mm::set_higher_half_offset(KERNEL_VIRT_BASE);
-
-    // 3.5. Snapshot boot page table before any user processes.
     arch::save_boot_mappings();
 
-    // 4. GDT, IDT, PIC, interrupts.
+    // The GDT and IDT are addressed through the direct map.
     arch::init_interrupts();
-
-    // 5. Syscall interface.
     arch::init_syscalls();
 
-    // 6. Virtual filesystem (ramfs root).
     fs::init();
-
-    // 7. Serial input buffer + COM1 RX interrupts.
     drivers::serial::init();
     arch::enable_serial_rx();
-
-    // 7.5. Block device drivers (needs PCI + higher-half for MMIO).
     drivers::block::init();
 
-    // 8. Framebuffer console (if GOP was available).
     if let Some(fb) = fb_info {
         drivers::fb::init(fb);
         drivers::fb::console::init();
         println!("[fb] framebuffer console initialized");
     }
 
-    // 9. Store ESP binaries in VFS so exec() can find them.
     #[cfg(target_arch = "x86_64")]
     store_esp_binaries_in_vfs(esp_bins);
 
-    // 10. Scheduler.
     sched::init();
-
-    // 11. Pipe subsystem.
     ipc::pipe::init();
-
-    // 12. Signal subsystem.
     ipc::signal::init();
 
     let _ = sched::spawn("idle", idle_task);
 
-    // 13. User-mode init process from ELF (first ESP binary = shell).
+    // The first program on the boot disk becomes the init process.
     #[cfg(target_arch = "x86_64")]
     if let Some(ref bin) = esp_bins.entries[0] {
         let phys_addr = bin.ptr.as_ptr() as u64;

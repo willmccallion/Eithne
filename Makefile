@@ -28,6 +28,8 @@ ESP_DIR          := $(BUILD_DIR)/esp
 SELFTEST_ESP_DIR := $(BUILD_DIR)/esp-selftest
 
 DISK_IMG     := $(BUILD_DIR)/disk.img
+# QEMU locks a disk, so the tests would get in the way of `make run`.
+TEST_DISK_IMG := $(BUILD_DIR)/test-disk.img
 DISK_SIZE    := 64M
 
 # The dev shell sets OVMF_X64.
@@ -65,7 +67,7 @@ esp: kernel user
 	$(call assemble_esp,$(ESP_DIR),shell)
 	$(call assemble_esp,$(SELFTEST_ESP_DIR),selftest)
 
-$(DISK_IMG):
+$(DISK_IMG) $(TEST_DISK_IMG):
 	mkdir -p $(BUILD_DIR)
 	truncate -s $(DISK_SIZE) $@
 
@@ -96,7 +98,7 @@ size-check: kernel
 	echo "kernel: $$size of $(KERNEL_MAX_BYTES) bytes"; \
 	test $$size -le $(KERNEL_MAX_BYTES)
 
-boot-test: esp $(DISK_IMG)
+boot-test: esp $(TEST_DISK_IMG)
 	OVMF_X64=$(OVMF) $(CARGO) test -p boot-tests
 
 clean:

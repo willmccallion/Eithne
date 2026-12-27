@@ -20,5 +20,6 @@ pub mod keyboard;
 pub mod path;
 pub mod ram_tree;
 pub mod ring_buffer;
+pub mod share_counts;
 pub mod signal;
 pub mod terminal;

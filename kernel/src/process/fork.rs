@@ -9,7 +9,7 @@ use crate::sched::{self, TaskId};
 
 impl Process {
     /// A copy of this process, whose ID is `id`, to be its child.
-    fn child(&self, id: TaskId) -> Result<Self, Errno> {
+    fn child(&mut self, id: TaskId) -> Result<Self, Errno> {
         Ok(Self {
             memory: self.memory.duplicate()?,
             heap: self.heap,

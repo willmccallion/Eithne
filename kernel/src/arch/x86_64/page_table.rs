@@ -104,6 +104,9 @@ impl EntryFlags {
     pub const HUGE: Self = Self(1 << 7);
     /// Stays in the TLB when CR3 is reloaded.
     pub const GLOBAL: Self = Self(1 << 8);
+    /// The program may write to the page, though `WRITABLE` is missing as long
+    /// as the page is shared. The CPU ignores this bit.
+    pub const MAY_WRITE: Self = Self(1 << 9);
     /// Needs EFER.NXE, which UEFI sets.
     pub const NO_EXECUTE: Self = Self(1 << 63);
 
@@ -157,19 +160,24 @@ impl<L: Level> Entry<L> {
         *self = Self::EMPTY;
     }
 
-    /// The same permissions for a different page.
-    pub const fn with_target(self, target: PhysAddr) -> Self {
+    pub const fn without(self, flags: EntryFlags) -> Self {
         Self {
-            bits: target.as_u64() | self.bits & !Self::ADDRESS_MASK,
+            bits: self.bits & !flags.0,
             level: PhantomData,
         }
     }
+}
 
-    pub const fn with(self, flags: EntryFlags) -> Self {
-        Self {
-            bits: self.bits | flags.0,
-            level: PhantomData,
-        }
+impl Entry<Pt> {
+    /// An entry for the same address that leads to `page`, which is not shared.
+    pub const fn with_own_page(self, page: PhysAddr) -> Self {
+        let present = self.bits & !Self::ADDRESS_MASK | EntryFlags::PRESENT.0;
+        let flags = if self.contains(EntryFlags::MAY_WRITE) {
+            present | EntryFlags::WRITABLE.0
+        } else {
+            present
+        };
+        Self::new(page, EntryFlags(flags))
     }
 }
 

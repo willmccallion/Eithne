@@ -5,6 +5,7 @@ use core::slice;
 
 use libsys::file::{sys_pipe, sys_read, sys_write};
 use libsys::memory::{end, grow, shrink};
+use libsys::process::{spawn, wait_for};
 use libsys::{Errno, Signal, WaitStatus};
 
 use super::{Case, cases};
@@ -20,6 +21,11 @@ pub const CASES: &[Case] = cases![
     calls_can_write_to_memory_never_used_before,
     calls_can_read_memory_never_used_before,
     a_page_without_memory_left_ends_the_process,
+    a_large_process_can_fork,
+    copied_memory_is_given_back,
+    a_refused_fork_leaves_the_parent_whole,
+    a_child_keeps_what_its_parent_changes_later,
+    calls_write_only_to_the_memory_of_their_process,
 ];
 
 const PAGE: usize = 4096;
@@ -110,5 +116,103 @@ fn a_page_without_memory_left_ends_the_process() -> Result<(), Failure> {
     expect(
         status == WaitStatus::Signaled(Signal::Kill),
         "the kernel ends the process",
+    )
+}
+
+/// The child gets half of the machine's memory too, which only works as long as
+/// most of it is shared.
+fn a_large_process_can_fork() -> Result<(), Failure> {
+    let start = grow(HALF_OF_TINY)?;
+    // SAFETY: the heap just grew by this many bytes, and nothing else uses them.
+    let memory = unsafe { slice::from_raw_parts_mut(start.as_ptr(), HALF_OF_TINY) };
+    memory.fill(1);
+    let status = run_in_child(|| {
+        let is_whole = memory.iter().all(|&byte| byte == 1);
+        black_box(&mut *memory)[0] = 2;
+        u8::from(!is_whole || black_box(&*memory)[..2] != [2, 1])
+    })?;
+    expect(status == WaitStatus::Exited(0), "the child has the memory")?;
+    expect(black_box(&*memory)[0] == 1, "the parent's memory stays")
+}
+
+/// Copies more memory in total than the machine has.
+fn copied_memory_is_given_back() -> Result<(), Failure> {
+    const ROUNDS: usize = 8;
+    const COPIED_BYTES: usize = 8 << 20;
+
+    for _ in 0..ROUNDS {
+        let status = run_in_child(|| {
+            let Ok(start) = grow(COPIED_BYTES) else {
+                return 1;
+            };
+            // SAFETY: the heap just grew by this many bytes, and nothing else
+            // uses them.
+            let memory = unsafe { slice::from_raw_parts_mut(start.as_ptr(), COPIED_BYTES) };
+            let copied = run_in_child(|| {
+                black_box(memory).fill(1);
+                0
+            });
+            u8::from(copied != Ok(WaitStatus::Exited(0)))
+        })?;
+        expect(status == WaitStatus::Exited(0), "there is enough memory")?;
+    }
+    Ok(())
+}
+
+/// Frees one page at a time until the fork works, so that it fails at each step
+/// that needs memory.
+fn a_refused_fork_leaves_the_parent_whole() -> Result<(), Failure> {
+    let page = unused_memory();
+    page.fill(1);
+    let status = run_in_child(|| {
+        while grow(PAGE).is_ok() {}
+        while failed_with(spawn(|| 0), Errno::NoMemory) {
+            // SAFETY: nothing uses the memory from the loop above.
+            let is_shorter = unsafe { shrink(PAGE) }.is_ok();
+            if !is_shorter || black_box(&*page).iter().any(|&byte| byte != 1) {
+                return 1;
+            }
+        }
+        0
+    })?;
+    // The fork that works can take the last page that the process needs.
+    expect(
+        [WaitStatus::Exited(0), WaitStatus::Signaled(Signal::Kill)].contains(&status),
+        "the parent's memory stays as it was",
+    )
+}
+
+fn a_child_keeps_what_its_parent_changes_later() -> Result<(), Failure> {
+    let memory = black_box(unused_memory());
+    memory[0] = 1;
+    let pipe = sys_pipe()?;
+    let child = spawn(|| {
+        let _ = sys_read(pipe.reader, &mut [0; 1]);
+        memory[0]
+    })?;
+    memory[0] = 2;
+    let _ = sys_write(pipe.writer, b"!")?;
+    expect(
+        wait_for(child)? == WaitStatus::Exited(1),
+        "the child has the value from the fork",
+    )
+}
+
+fn calls_write_only_to_the_memory_of_their_process() -> Result<(), Failure> {
+    let memory = black_box(unused_memory());
+    memory[..6].copy_from_slice(b"parent");
+    let pipe = sys_pipe()?;
+    let _ = sys_write(pipe.writer, b"child!")?;
+    let status = run_in_child(|| {
+        let _ = sys_read(pipe.reader, memory);
+        u8::from(!memory.starts_with(b"child!"))
+    })?;
+    expect(
+        status == WaitStatus::Exited(0),
+        "the child reads the message",
+    )?;
+    expect(
+        memory.starts_with(b"parent"),
+        "the parent's memory stays as it was",
     )
 }

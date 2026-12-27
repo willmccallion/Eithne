@@ -1,6 +1,6 @@
 //! Translation between physical addresses and the kernel's direct map of them.
 
-pub use kernel_core::addr::{MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr};
+pub use kernel_core::addr::{MemoryRegion, PAGE_SIZE, PhysAddr, VirtAddr, pages};
 
 use super::layout::DIRECT_MAP_START;
 

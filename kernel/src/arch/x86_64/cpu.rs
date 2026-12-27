@@ -13,9 +13,9 @@ pub struct InterruptGuard {
 impl InterruptGuard {
     pub fn new() -> Self {
         let rflags: u64;
-        // SAFETY: masking interrupts is always allowed in ring 0. Without
-        // `nomem`, the compiler keeps memory accesses on their side of it.
-        unsafe { asm!("pushfq", "pop {}", "cli", out(reg) rflags) };
+        // SAFETY: this only reads the flags.
+        unsafe { asm!("pushfq", "pop {}", out(reg) rflags, options(preserves_flags)) };
+        disable_interrupts();
         Self {
             were_enabled: rflags & RFLAGS_INTERRUPTS_ON != 0,
         }
@@ -29,6 +29,13 @@ impl Drop for InterruptGuard {
             unsafe { enable_interrupts() };
         }
     }
+}
+
+/// Hold interrupts back.
+pub fn disable_interrupts() {
+    // SAFETY: masking interrupts is always allowed in ring 0. Without `nomem`,
+    // the compiler keeps memory accesses on their side of it.
+    unsafe { asm!("cli", options(nostack)) };
 }
 
 /// Let interrupts through.

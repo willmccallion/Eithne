@@ -13,7 +13,7 @@ const FIRMWARE_VARIABLE: &str = "OVMF_X64";
 /// Which program the kernel starts first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Image {
-    /// The interactive shell.
+    /// The one that keeps a shell running.
     Shell,
     /// The self-test program.
     SelfTest,
@@ -25,7 +25,7 @@ impl Image {
     /// The package of the first program.
     pub(crate) const fn program(self) -> &'static str {
         match self {
-            Self::Shell => "shell",
+            Self::Shell => "init",
             Self::SelfTest => "selftest",
         }
     }

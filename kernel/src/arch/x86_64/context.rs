@@ -3,11 +3,12 @@
 //! A task that is not running has a `TrapFrame` on its kernel stack, and every
 //! one is resumed from there the same way: by `resume_task`.
 
-use core::arch::global_asm;
+use core::arch::{asm, global_asm};
 use core::mem::offset_of;
 
 use super::gdt::KERNEL_CS;
 use super::trap_frame::{TrapFrame, pop_registers, push_registers};
+use crate::mm::addr::VirtAddr;
 use crate::process::signal::deliver_pending_signal;
 use crate::sched::{Leave, switch_from_current};
 
@@ -81,4 +82,38 @@ unsafe extern "C" {
     /// The frame must lie on the current task's kernel stack and lead back to
     /// user mode. The calling functions never get to clean up.
     pub fn resume_frame(frame: *const TrapFrame) -> !;
+}
+
+/// A function to call on another stack, with its argument.
+struct Call<T> {
+    function: fn(T) -> !,
+    argument: T,
+}
+
+/// Leave the current stack for good, and call `function` on the one that ends
+/// at `stack_top`.
+///
+/// # Safety
+/// That stack must be unused and large enough, and end at a multiple of 16.
+pub unsafe fn call_on_stack<T>(stack_top: VirtAddr, function: fn(T) -> !, argument: T) -> ! {
+    let call = Call { function, argument };
+    // SAFETY: the caller guarantees that the stack can be used. `make_call`
+    // takes the call before anything can overwrite it.
+    unsafe {
+        asm!(
+            "mov rsp, {stack_top}",
+            "sub rsp, 32", // shadow space
+            "call {make_call}",
+            stack_top = in(reg) stack_top.as_u64(),
+            make_call = sym make_call::<T>,
+            in("rcx") &raw const call,
+            options(noreturn),
+        )
+    }
+}
+
+extern "C" fn make_call<T>(call: *const Call<T>) -> ! {
+    // SAFETY: `call_on_stack` passes a valid call, and never uses it again.
+    let Call { function, argument } = unsafe { call.read() };
+    function(argument)
 }

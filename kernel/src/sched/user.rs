@@ -3,6 +3,7 @@
 //! Parses an ELF64 binary, maps its segments into a new user address space,
 //! and creates a ring-3 task.
 
+use crate::arch::x86_64::gdt::{USER_CS, USER_DS};
 use crate::elf::loader;
 use crate::elf::parser::Elf64Info;
 use crate::mm::addr::phys_to_virt;
@@ -13,8 +14,6 @@ use super::context::InterruptFrame;
 use super::process::{Task, TaskState};
 use super::traits::TaskId;
 
-const USER_CS: u64 = 0x18 | 3; // DPL=3
-const USER_DS: u64 = 0x20 | 3; // DPL=3
 const USER_RFLAGS: u64 = 0x202; // IF=1, reserved=1
 
 /// Create a user-mode task from an ELF binary.
@@ -71,10 +70,10 @@ pub fn create_user_task_from_elf(id: TaskId, name: &'static str, elf_data: &[u8]
             vector: 0xFD, // user task pseudo-vector
             error_code: 0,
             rip: loaded.entry_point,
-            cs: USER_CS,
+            cs: USER_CS.into(),
             rflags: USER_RFLAGS,
             rsp: loaded.stack_top,
-            ss: USER_DS,
+            ss: USER_DS.into(),
         });
     }
 

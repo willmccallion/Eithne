@@ -348,7 +348,6 @@ pub fn init(devices: &[PciAddress]) {
 }
 
 /// The disk, if the machine has one that works.
-#[expect(dead_code, reason = "the disk is set up, but nothing uses it yet")]
 pub fn disk() -> Option<&'static dyn BlockDevice> {
     DISK.get().map(|disk| disk as &dyn BlockDevice)
 }

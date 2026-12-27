@@ -6,14 +6,14 @@
 pub const FONT_WIDTH: usize = 8;
 pub const FONT_HEIGHT: usize = 16;
 
-/// Returns the 16-byte bitmap slice for the given character code.
-pub fn glyph(ch: u8) -> &'static [u8] {
-    let offset = (ch as usize) * FONT_HEIGHT;
-    &FONT_DATA[offset..offset + FONT_HEIGHT]
+/// The picture of a character.
+pub fn glyph(character: u8) -> &'static [u8] {
+    let start = usize::from(character) * FONT_HEIGHT;
+    &FONT_DATA[start..start + FONT_HEIGHT]
 }
 
 #[rustfmt::skip]
-pub static FONT_DATA: [u8; 4096] = [
+static FONT_DATA: [u8; 4096] = [
     // 0x00 - NUL (blank)
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

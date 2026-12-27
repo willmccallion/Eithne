@@ -19,7 +19,8 @@ use core::ptr::NonNull;
 use core::slice;
 
 use abi::OpenFlags;
-use drivers::{pci, virtio};
+use drivers::fb::{ChannelOrder, FramebufferInfo};
+use drivers::{fb, pci, virtio};
 use fs::NodeFile;
 use kernel_core::file_system::NodeKind;
 use kernel_core::path::AbsolutePath;
@@ -61,26 +62,6 @@ struct EspBinaries {
     count: usize,
 }
 
-/// GOP framebuffer info captured before exit_boot_services.
-///
-/// Contains only plain scalar values — no UEFI pointers — so it survives
-/// after boot services are torn down.
-#[derive(Debug)]
-pub struct FrameBufferInfo {
-    /// Framebuffer base address.
-    pub base: u64,
-    /// Size in bytes.
-    pub size: usize,
-    /// Width in pixels.
-    pub width: usize,
-    /// Height in pixels.
-    pub height: usize,
-    /// Stride in pixels.
-    pub stride: usize,
-    /// Whether pixel format is BGR.
-    pub is_bgr: bool,
-}
-
 #[allow(clippy::expect_used)] // Boot-time entry point: panicking is appropriate for fatal init failures.
 #[entry]
 fn efi_main() -> Status {
@@ -91,60 +72,43 @@ fn efi_main() -> Status {
     // Load ELF binaries from ESP before exiting boot services.
     let esp_bins = load_esp_binaries();
 
-    // Capture GOP framebuffer info before exiting boot services.
-    let fb_info = capture_gop_info();
+    let framebuffer = find_framebuffer();
 
     // Exit UEFI boot services and get the final memory map.
     let mmap = unsafe { boot::exit_boot_services(MemoryType::LOADER_DATA) };
 
     let boot_info = mm::boot_info::BootMemoryInfo::from_uefi_mmap(&mmap);
 
-    kernel_main(&boot_info, &esp_bins, fb_info.as_ref())
+    kernel_main(&boot_info, &esp_bins, framebuffer.as_ref())
 }
 
-/// Capture GOP framebuffer information before exiting boot services.
-///
-/// The physical framebuffer address remains valid after exit_boot_services
-/// even though the protocol handle itself becomes invalid.
-fn capture_gop_info() -> Option<FrameBufferInfo> {
+/// Ask the firmware how it set up the screen. This stays true once the firmware
+/// is gone.
+fn find_framebuffer() -> Option<FramebufferInfo> {
     let handle = boot::get_handle_for_protocol::<GraphicsOutput>().ok()?;
-    let mut gop = boot::open_protocol_exclusive::<GraphicsOutput>(handle).ok()?;
+    let mut graphics = boot::open_protocol_exclusive::<GraphicsOutput>(handle).ok()?;
 
-    let mode_info = gop.current_mode_info();
-    let (width, height) = mode_info.resolution();
-    let stride = mode_info.stride();
-
-    let is_bgr = match mode_info.pixel_format() {
-        PixelFormat::Bgr => true,
-        PixelFormat::Rgb => false,
+    let mode = graphics.current_mode_info();
+    let (width, height) = mode.resolution();
+    let channel_order = match mode.pixel_format() {
+        PixelFormat::Rgb => ChannelOrder::RedFirst,
+        PixelFormat::Bgr => ChannelOrder::BlueFirst,
         other => {
-            println!("[gop] unsupported pixel format: {:?}", other);
+            println!("[fb] unsupported pixel format: {other:?}");
             return None;
         }
     };
-
-    let mut fb = gop.frame_buffer();
-    let base = fb.as_mut_ptr() as u64;
-    let size = fb.size();
-
-    println!(
-        "[gop] {}x{} stride={} {} base={:#x} size={:#x}",
+    let mut memory = graphics.frame_buffer();
+    let info = FramebufferInfo {
+        start: PhysAddr::new(memory.as_mut_ptr() as u64),
+        size_bytes: memory.size(),
         width,
         height,
-        stride,
-        if is_bgr { "BGR" } else { "RGB" },
-        base,
-        size
-    );
-
-    Some(FrameBufferInfo {
-        base,
-        size,
-        width,
-        height,
-        stride,
-        is_bgr,
-    })
+        stride: mode.stride(),
+        channel_order,
+    };
+    println!("[fb] {info:?}");
+    Some(info)
 }
 
 /// Load user-space ELF binaries from the ESP into LOADER_DATA pool allocations.
@@ -219,7 +183,7 @@ fn load_esp_binaries() -> EspBinaries {
 fn kernel_main(
     boot_info: &mm::boot_info::BootMemoryInfo,
     esp_bins: &EspBinaries,
-    fb_info: Option<&FrameBufferInfo>,
+    framebuffer: Option<&FramebufferInfo>,
 ) -> ! {
     println!("[eithne] entering kernel_main");
 
@@ -229,8 +193,8 @@ fn kernel_main(
     // The direct map also has to cover the framebuffer and the PCI device
     // memory, which the firmware may place above 4 GiB.
     let mut max_phys = boot_info.max_phys_addr.as_u64();
-    if let Some(fb) = fb_info {
-        max_phys = max_phys.max(fb.base + fb.size as u64);
+    if let Some(info) = framebuffer {
+        max_phys = max_phys.max(info.start.as_u64() + info.size_bytes as u64);
     }
     max_phys = max_phys.max(pci::memory_end(&pci_devices).as_u64());
     arch::paging::init_higher_half(max_phys);
@@ -244,10 +208,10 @@ fn kernel_main(
     arch::serial::enable_rx_interrupt();
     virtio::init(&pci_devices);
 
-    if let Some(fb) = fb_info {
-        drivers::fb::init(fb);
-        drivers::fb::console::init();
-        println!("[fb] framebuffer console initialized");
+    if let Some(info) = framebuffer {
+        // SAFETY: the firmware described it and is gone, and the direct map was
+        // made large enough above.
+        unsafe { fb::init(info) };
     }
 
     create_directories();

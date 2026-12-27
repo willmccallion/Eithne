@@ -8,6 +8,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod addr;
+pub mod ansi;
 pub mod arguments;
 pub mod block_device;
 pub mod buddy;
@@ -19,3 +20,4 @@ pub mod path;
 pub mod ram_tree;
 pub mod ring_buffer;
 pub mod signal;
+pub mod terminal;

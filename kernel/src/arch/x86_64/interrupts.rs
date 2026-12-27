@@ -41,10 +41,13 @@ const SECOND: Controller = Controller::at(0xA0);
 
 impl Controller {
     const fn at(port: u16) -> Self {
-        // SAFETY: this module only lets those interrupts through that have a
-        // handler.
-        let [command, data] = unsafe { [Port::new(port), Port::new(port + 1)] };
-        Self { command, data }
+        Self {
+            // SAFETY: this module only lets those interrupts through that have a
+            // handler.
+            command: unsafe { Port::new(port) },
+            // SAFETY: as above.
+            data: unsafe { Port::new(port + 1) },
+        }
     }
 
     /// Set the controller up. `connection` says how it is connected to the

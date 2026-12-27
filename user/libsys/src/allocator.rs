@@ -41,15 +41,21 @@ unsafe impl GlobalAlloc for ProgramHeap {
     }
 
     unsafe fn dealloc(&self, memory: *mut u8, _layout: Layout) {
-        // SAFETY: nothing else uses the heap during this call, and the caller
-        // guarantees that the memory came from it, so it is not null.
-        unsafe { (*self.0.get()).free(NonNull::new_unchecked(memory)) };
+        // SAFETY: nothing else uses the heap during this call.
+        let heap = unsafe { &mut *self.0.get() };
+        // SAFETY: the heap returned this pointer, so it is not null.
+        let memory = unsafe { NonNull::new_unchecked(memory) };
+        // SAFETY: the caller guarantees that this memory came from the heap.
+        unsafe { heap.free(memory) };
     }
 
     unsafe fn realloc(&self, memory: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: as for `dealloc`, and the memory has this layout.
-        pointer_or_null(unsafe {
-            (*self.0.get()).reallocate(NonNull::new_unchecked(memory), layout, new_size)
-        })
+        // SAFETY: nothing else uses the heap during this call.
+        let heap = unsafe { &mut *self.0.get() };
+        // SAFETY: the heap returned this pointer, so it is not null.
+        let memory = unsafe { NonNull::new_unchecked(memory) };
+        // SAFETY: the caller guarantees that this memory came from the heap, for
+        // this layout.
+        pointer_or_null(unsafe { heap.reallocate(memory, layout, new_size) })
     }
 }

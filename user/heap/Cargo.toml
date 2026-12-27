@@ -1,0 +1,13 @@
+[package]
+name = "heap"
+version = "0.1.0"
+edition = "2024"
+description = "eithne user-space heap allocator"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/willmccallion/eithne"
+readme = "../../README.md"
+keywords = ["allocator", "malloc", "os"]
+categories = ["memory-management", "no-std"]
+
+[lints]
+workspace = true

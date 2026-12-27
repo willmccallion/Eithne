@@ -45,6 +45,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "heap"
+version = "0.1.0"
+
+[[package]]
 name = "kernel-core"
 version = "0.1.0"
 dependencies = [

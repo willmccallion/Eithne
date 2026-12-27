@@ -6,6 +6,7 @@ use abi::{
     DirEntry, Errno, FileType, MaskChange, OpenFlags, Signal, SignalAction, SignalResponse,
     SignalSet, Syscall, SyscallResult, WaitStatus,
 };
+use kernel_core::input::Input;
 
 use crate::drivers::serial;
 use crate::fs::vfs;
@@ -94,23 +95,24 @@ fn copy_and_resolve_path(address: usize) -> Result<String, Errno> {
 }
 
 /// Read what was typed at the console, waiting until there is something.
+///
+/// Ctrl+C interrupts the program that reads it, which may be later than when
+/// it was typed.
 fn read_console(buffer: &mut [u8]) -> SyscallResult {
     loop {
-        let length = serial::read(buffer);
-        if length > 0 {
-            return Ok(length);
+        match serial::read(buffer) {
+            Input::Typed(length) => return Ok(length),
+            Input::Interrupt => sched::signal_current(Signal::Interrupt)?,
+            Input::Nothing => wait_for_input()?,
         }
-        let my_tid = sched::current_task_id().unwrap_or(TaskId(0));
-        serial::SERIAL_READER_TID.store(my_tid.0, Ordering::Release);
-        sched::block_current_if_interruptible(|| {
-            if serial::is_empty() {
-                true
-            } else {
-                serial::SERIAL_READER_TID.store(0, Ordering::Release);
-                false
-            }
-        })?;
     }
+}
+
+/// Block until something is typed at the console.
+fn wait_for_input() -> Result<(), Errno> {
+    let my_tid = sched::current_task_id().unwrap_or(TaskId(0));
+    serial::SERIAL_READER_TID.store(my_tid.0, Ordering::Release);
+    sched::block_current_if_interruptible(serial::is_empty)
 }
 
 /// `sys_read(fd, buf_ptr, len) -> bytes_read`

@@ -189,7 +189,7 @@ fn boot_drive(build_directory: &Path, image: Image) -> String {
 }
 
 fn data_drive(build_directory: &Path) -> String {
-    let disk = build_directory.join("disk.img");
+    let disk = build_directory.join("test-disk.img");
     format!(
         "format=raw,snapshot=on,if=none,id=disk0,file={}",
         disk.display()

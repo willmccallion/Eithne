@@ -11,12 +11,12 @@ static FRAME_ALLOCATOR: Once<IrqSpinlock<BuddyAllocator>> = Once::new();
 /// Hand the usable memory to the frame allocator. Must be called once during boot.
 #[allow(clippy::expect_used)] // Nothing can run without memory.
 pub fn init(boot_info: &BootMemoryInfo) {
-    let _ = FRAME_ALLOCATOR.call_once(|| {
-        // SAFETY: the firmware reports these regions as unused, they start at
-        // 1 MiB or above, and the identity map stays in place for good.
-        let allocator = unsafe { BuddyAllocator::new(boot_info.usable_regions()) };
-        IrqSpinlock::new(allocator.expect("no memory region holds the frame bitmap"))
-    });
+    // SAFETY: the firmware reports these regions as unused, they start at
+    // 1 MiB or above, and the identity map stays in place for good.
+    let allocator = unsafe { BuddyAllocator::new(boot_info.usable_regions()) };
+    let _ = FRAME_ALLOCATOR.set(IrqSpinlock::new(
+        allocator.expect("no memory region holds the frame bitmap"),
+    ));
 }
 
 /// Allocate a single 4 KiB frame.

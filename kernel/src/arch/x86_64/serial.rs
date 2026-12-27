@@ -1,71 +1,65 @@
-//! COM1 serial port driver (0x3F8).
-//!
-//! Provides early debug output and, once interrupts are enabled, RX input.
+//! The first serial port, which carries the console from the first line on.
 
 use core::hint::spin_loop;
 
-use super::io::{inb, outb};
+use super::port::Port;
 
-const COM1: u16 = 0x3F8;
+const DATA: Port = register(0);
+const INTERRUPT_ENABLE: Port = register(1);
+const FIFO_CONTROL: Port = register(2);
+const LINE_CONTROL: Port = register(3);
+const MODEM_CONTROL: Port = register(4);
+const LINE_STATUS: Port = register(5);
 
-/// Offsets from the COM port base address.
-const REG_DATA: u16 = 0; // RBR (read) / THR (write) — also DLL when DLAB=1
-const REG_IER: u16 = 1; // Interrupt Enable Register — also DLH when DLAB=1
-const REG_FCR: u16 = 2; // FIFO Control Register (write)
-const REG_LCR: u16 = 3; // Line Control Register
-const REG_MCR: u16 = 4; // Modem Control Register
-const REG_LSR: u16 = 5; // Line Status Register
+// While the divisor can be reached, these take the place of two others.
+const DIVISOR_LOW: Port = DATA;
+const DIVISOR_HIGH: Port = INTERRUPT_ENABLE;
 
-const LSR_DATA_READY: u8 = 1 << 0;
-const LSR_THR_EMPTY: u8 = 1 << 5;
+/// The fastest that the port can do, 115200 bits per second.
+const DIVISOR: u16 = 1;
 
-const IER_RX_AVAILABLE: u8 = 1 << 0;
+const INTERRUPT_WHEN_RECEIVED: u8 = 1 << 0;
 
-const LCR_DLAB: u8 = 0x80; // Divisor Latch Access Bit
-const LCR_8N1: u8 = 0x03; // 8 data bits, no parity, 1 stop bit
+const FIFO_ENABLE: u8 = 1 << 0;
+const FIFO_CLEAR_RECEIVED: u8 = 1 << 1;
+const FIFO_CLEAR_SENT: u8 = 1 << 2;
 
-const FCR_ENABLE_FIFO: u8 = 0x01;
-const FCR_CLEAR_RX: u8 = 0x02;
-const FCR_CLEAR_TX: u8 = 0x04;
-const FCR_TRIGGER_1: u8 = 0x00; // 1-byte trigger level (interrupt per char)
+const LINE_8_BITS: u8 = 0b11;
+const LINE_REACH_DIVISOR: u8 = 1 << 7;
 
-const MCR_DTR: u8 = 0x01;
-const MCR_RTS: u8 = 0x02;
-const MCR_OUT2: u8 = 0x08; // required for PIC-routed interrupts
+const MODEM_TERMINAL_READY: u8 = 1 << 0;
+const MODEM_REQUEST_TO_SEND: u8 = 1 << 1;
+/// Lets the port's interrupts through to the interrupt controller.
+const MODEM_INTERRUPTS: u8 = 1 << 3;
 
-/// Initialize COM1 serial port at 115200 baud, 8N1.
+const STATUS_RECEIVED: u8 = 1 << 0;
+const STATUS_CAN_SEND: u8 = 1 << 5;
+
+const fn register(index: u16) -> Port {
+    const FIRST: u16 = 0x3F8;
+    // SAFETY: a serial port only sends and receives bytes, and raises
+    // interrupts that the kernel handles.
+    unsafe { Port::new(FIRST + index) }
+}
+
+/// Set up the port, without interrupts for now.
 pub fn init() {
-    unsafe {
-        // Disable all interrupts during setup.
-        outb(COM1 + REG_IER, 0x00);
-        // Enable DLAB to set baud rate divisor.
-        outb(COM1 + REG_LCR, LCR_DLAB);
-        // Divisor = 1 → 115200 baud (low byte, then high byte).
-        outb(COM1 + REG_DATA, 0x01);
-        outb(COM1 + REG_IER, 0x00);
-        // 8 bits, no parity, one stop bit (clears DLAB).
-        outb(COM1 + REG_LCR, LCR_8N1);
-        // Enable FIFO, clear both FIFOs, 1-byte trigger threshold.
-        outb(
-            COM1 + REG_FCR,
-            FCR_ENABLE_FIFO | FCR_CLEAR_RX | FCR_CLEAR_TX | FCR_TRIGGER_1,
-        );
-        // Assert DTR, RTS, and OUT2 (OUT2 gates PIC interrupts).
-        outb(COM1 + REG_MCR, MCR_DTR | MCR_RTS | MCR_OUT2);
-    }
+    let [divisor_low, divisor_high] = DIVISOR.to_le_bytes();
+    INTERRUPT_ENABLE.write(0);
+    LINE_CONTROL.write(LINE_REACH_DIVISOR);
+    DIVISOR_LOW.write(divisor_low);
+    DIVISOR_HIGH.write(divisor_high);
+    LINE_CONTROL.write(LINE_8_BITS);
+    FIFO_CONTROL.write(FIFO_ENABLE | FIFO_CLEAR_RECEIVED | FIFO_CLEAR_SENT);
+    MODEM_CONTROL.write(MODEM_TERMINAL_READY | MODEM_REQUEST_TO_SEND | MODEM_INTERRUPTS);
 }
 
-/// Write a single byte to COM1, blocking until the transmit buffer is empty.
-fn write_byte(byte: u8) {
-    unsafe {
-        while (inb(COM1 + REG_LSR) & LSR_THR_EMPTY) == 0 {
-            spin_loop();
-        }
-        outb(COM1 + REG_DATA, byte);
-    }
+/// Raise an interrupt for received bytes from here on.
+pub fn enable_interrupt() {
+    INTERRUPT_ENABLE.write(INTERRUPT_WHEN_RECEIVED);
 }
 
-/// Write text to COM1, inserting `\r` before each `\n`.
+/// Send text, where each line starts at the left again.
 pub fn write(text: &[u8]) {
     for &byte in text {
         if byte == b'\n' {
@@ -75,27 +69,15 @@ pub fn write(text: &[u8]) {
     }
 }
 
-/// Enable the COM1 Received Data Available interrupt.
-///
-/// Must be called after the PIC and IDT are initialized, since the RX
-/// interrupt fires on IRQ4 (vector 36).
-pub fn enable_rx_interrupt() {
-    unsafe {
-        let ier = inb(COM1 + REG_IER);
-        outb(COM1 + REG_IER, ier | IER_RX_AVAILABLE);
+fn write_byte(byte: u8) {
+    while LINE_STATUS.read() & STATUS_CAN_SEND == 0 {
+        spin_loop();
     }
+    DATA.write(byte);
 }
 
-/// Read a byte from COM1 if data is available.
-///
-/// Checks LSR Data Ready bit and returns the byte from the receive
-/// buffer, or `None` if no data is pending.
+/// The next byte that was received, if there is one.
 pub fn read_byte() -> Option<u8> {
-    unsafe {
-        if inb(COM1 + REG_LSR) & LSR_DATA_READY != 0 {
-            Some(inb(COM1 + REG_DATA))
-        } else {
-            None
-        }
-    }
+    let has_byte = LINE_STATUS.read() & STATUS_RECEIVED != 0;
+    has_byte.then(|| DATA.read())
 }

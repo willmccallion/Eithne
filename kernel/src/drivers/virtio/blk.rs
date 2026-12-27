@@ -341,7 +341,7 @@ pub fn init(devices: &[PciAddress]) {
     match Disk::new(address) {
         Ok(disk) => {
             println!("[disk] {address} has {} blocks", disk.block_count);
-            let _ = DISK.call_once(|| disk);
+            let _ = DISK.set(disk);
         }
         Err(error) => println!("[disk] cannot use {address}: {error:?}"),
     }

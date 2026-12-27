@@ -1,114 +1,87 @@
-//! IRQ handling for x86_64.
-//!
-//! Manages the 8259 PIC for hardware interrupt routing.
+//! Interrupts from devices, and the two controllers that pass them on.
 
-use super::io::{inb, io_wait, outb};
-use super::serial::read_byte;
+use super::port::Port;
+use super::serial;
 use crate::drivers::input;
 use crate::{println, sched};
 
-const PIC1_CMD: u16 = 0x20;
-const PIC1_DATA: u16 = 0x21;
-const PIC2_CMD: u16 = 0xA0;
-const PIC2_DATA: u16 = 0xA1;
+/// The vector of the first interrupt, right after the CPU's exceptions.
+pub const FIRST_VECTOR: u8 = 32;
+/// The vector of the last interrupt.
+pub const LAST_VECTOR: u8 = FIRST_VECTOR + 2 * INPUT_COUNT - 1;
 
-const ICW1_INIT: u8 = 0x10;
-const ICW1_ICW4: u8 = 0x01;
-const ICW4_8086: u8 = 0x01;
-const PIC_EOI: u8 = 0x20;
+/// How many devices can be connected to one controller.
+const INPUT_COUNT: u8 = 8;
+/// The input of the first controller that the second one is connected to.
+const SECOND_CONTROLLER_INPUT: u8 = 2;
 
-/// PIC remapping offsets.
-pub const PIC1_OFFSET: u8 = 32;
-pub const PIC2_OFFSET: u8 = 40;
+const TIMER: u8 = 0;
+const KEYBOARD: u8 = 1;
+const SERIAL: u8 = 4;
 
-const IRQ_TIMER: u8 = 0;
-const IRQ_KEYBOARD: u8 = 1;
-const IRQ_COM1: u8 = 4;
+const START_SETUP: u8 = 0x11;
+const MODE_8086: u8 = 0x01;
+const END_OF_INTERRUPT: u8 = 0x20;
 
-/// PS/2 keyboard data port.
-const PS2_DATA_PORT: u16 = 0x60;
+// SAFETY: the keyboard only has scan codes for whoever reads this port.
+const KEYBOARD_DATA: Port = unsafe { Port::new(0x60) };
 
-/// Initialize and remap the 8259 PIC to vectors 32-47.
-pub fn init_pic() {
-    println!(
-        "[pic] remapping to vectors {}-{}",
-        PIC1_OFFSET,
-        PIC2_OFFSET + 7
-    );
+// SAFETY: nothing is behind this port. Writing to it takes as long as the
+// controllers need between two commands.
+const DELAY: Port = unsafe { Port::new(0x80) };
 
-    unsafe {
-        // ICW1: start init sequence
-        outb(PIC1_CMD, ICW1_INIT | ICW1_ICW4);
-        io_wait();
-        outb(PIC2_CMD, ICW1_INIT | ICW1_ICW4);
-        io_wait();
-
-        // ICW2: vector offsets
-        outb(PIC1_DATA, PIC1_OFFSET);
-        io_wait();
-        outb(PIC2_DATA, PIC2_OFFSET);
-        io_wait();
-
-        // ICW3: master/slave wiring
-        outb(PIC1_DATA, 0x04); // slave on IRQ2
-        io_wait();
-        outb(PIC2_DATA, 0x02); // cascade identity = 2
-        io_wait();
-
-        // ICW4: 8086 mode
-        outb(PIC1_DATA, ICW4_8086);
-        io_wait();
-        outb(PIC2_DATA, ICW4_8086);
-        io_wait();
-
-        // Build initial IRQ mask: unmask timer, keyboard, and COM1.
-        let mut mask: u8 = 0xFF;
-        mask &= !(1 << IRQ_TIMER);
-        mask &= !(1 << IRQ_KEYBOARD);
-        mask &= !(1 << IRQ_COM1);
-        outb(PIC1_DATA, mask);
-        io_wait();
-        outb(PIC2_DATA, 0xFF); // slave: all masked
-        io_wait();
-    }
-
-    println!(
-        "[pic] IRQ{} (timer), IRQ{} (kbd), IRQ{} (COM1) unmasked",
-        IRQ_TIMER, IRQ_KEYBOARD, IRQ_COM1
-    );
+/// An 8259 interrupt controller.
+struct Controller {
+    command: Port,
+    data: Port,
 }
 
-/// Send End-of-Interrupt to the PIC(s).
-pub fn send_eoi(irq: u8) {
-    unsafe {
-        if irq >= 8 {
-            outb(PIC2_CMD, PIC_EOI);
+const FIRST: Controller = Controller::at(0x20);
+const SECOND: Controller = Controller::at(0xA0);
+
+impl Controller {
+    const fn at(port: u16) -> Self {
+        // SAFETY: this module only lets those interrupts through that have a
+        // handler.
+        let [command, data] = unsafe { [Port::new(port), Port::new(port + 1)] };
+        Self { command, data }
+    }
+
+    /// Set the controller up. `connection` says how it is connected to the
+    /// other one, and `enabled` has a bit for each input that it passes on.
+    fn init(&self, first_vector: u8, connection: u8, enabled: u8) {
+        self.command.write(START_SETUP);
+        DELAY.write(0);
+        for value in [first_vector, connection, MODE_8086, !enabled] {
+            self.data.write(value);
+            DELAY.write(0);
         }
-        outb(PIC1_CMD, PIC_EOI);
     }
 }
 
-/// Called from the IDT dispatcher for vectors 32-47.
-pub fn irq_handler(irq: u8) {
-    match irq {
-        IRQ_TIMER => {
-            // The switch itself happens in check_resched, after this returns.
-            sched::timer_tick();
-        }
-        IRQ_KEYBOARD => {
-            // SAFETY: the keyboard has a scan code for whoever reads the port.
-            let scancode = unsafe { inb(PS2_DATA_PORT) };
-            input::push_scancode(scancode);
-        }
-        IRQ_COM1 => {
-            while let Some(byte) = read_byte() {
+/// Set up both controllers, and let the interrupts through that have a handler.
+pub fn init() {
+    let enabled = 1 << TIMER | 1 << KEYBOARD | 1 << SERIAL;
+    FIRST.init(FIRST_VECTOR, 1 << SECOND_CONTROLLER_INPUT, enabled);
+    SECOND.init(FIRST_VECTOR + INPUT_COUNT, SECOND_CONTROLLER_INPUT, 0);
+}
+
+/// Respond to the interrupt with this vector.
+pub fn handle_interrupt(vector: u8) {
+    let input = vector - FIRST_VECTOR;
+    match input {
+        // The switch itself happens in `check_resched`, after this returns.
+        TIMER => sched::timer_tick(),
+        KEYBOARD => input::push_scancode(KEYBOARD_DATA.read()),
+        SERIAL => {
+            while let Some(byte) = serial::read_byte() {
                 input::push_byte(byte);
             }
         }
-        _ => {
-            println!("[irq] unhandled IRQ {}", irq);
-        }
+        _ => println!("[interrupts] nothing handles number {input}"),
     }
-
-    send_eoi(irq);
+    if input >= INPUT_COUNT {
+        SECOND.command.write(END_OF_INTERRUPT);
+    }
+    FIRST.command.write(END_OF_INTERRUPT);
 }

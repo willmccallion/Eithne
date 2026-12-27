@@ -71,7 +71,7 @@ static KERNEL_CR3: Once<PhysAddr> = Once::new();
 ///
 /// Must be called once, after `init_higher_half` and before the first process.
 pub fn save_boot_mappings() {
-    let _ = KERNEL_CR3.call_once(current_cr3);
+    let _ = KERNEL_CR3.set(current_cr3());
 }
 
 /// The top-level page table with only the kernel's mappings, which the idle

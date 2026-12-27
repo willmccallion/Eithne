@@ -15,8 +15,8 @@ pub struct IrqSpinlock<T: ?Sized> {
     data: UnsafeCell<T>,
 }
 
+// SAFETY: only the holder of the lock reaches the data, so tasks never share it.
 unsafe impl<T: ?Sized + Send> Sync for IrqSpinlock<T> {}
-unsafe impl<T: ?Sized + Send> Send for IrqSpinlock<T> {}
 
 impl<T> IrqSpinlock<T> {
     pub const fn new(data: T) -> Self {
@@ -53,12 +53,14 @@ pub struct IrqSpinlockGuard<'a, T: ?Sized> {
 impl<T: ?Sized> Deref for IrqSpinlockGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
+        // SAFETY: the guard holds the lock.
         unsafe { &*self.lock.data.get() }
     }
 }
 
 impl<T: ?Sized> DerefMut for IrqSpinlockGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the guard holds the lock, and is borrowed mutably.
         unsafe { &mut *self.lock.data.get() }
     }
 }

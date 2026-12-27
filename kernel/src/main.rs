@@ -201,11 +201,7 @@ fn kernel_main(
     mm::set_higher_half_offset(KERNEL_VIRT_BASE);
     arch::paging::save_boot_mappings();
 
-    // The GDT and IDT are addressed through the direct map.
     arch::init_interrupts();
-    arch::syscall::init();
-
-    arch::serial::enable_rx_interrupt();
     virtio::init(&pci_devices);
 
     if let Some(info) = framebuffer {

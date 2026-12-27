@@ -9,6 +9,7 @@ extern crate std;
 
 pub mod addr;
 pub mod arguments;
+pub mod block_device;
 pub mod buddy;
 pub mod elf;
 pub mod fd_table;

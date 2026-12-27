@@ -29,6 +29,8 @@ numbered_enum! {
         IsADirectory = 21,
         /// An argument is malformed or out of range.
         InvalidArgument = 22,
+        /// The device is full.
+        NoSpace = 28,
         /// The pipe has no reader left.
         BrokenPipe = 32,
         /// A path component is longer than [`NAME_MAX`](crate::NAME_MAX).

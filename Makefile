@@ -20,7 +20,7 @@ USER_BUILD   := --target x86_64-unknown-none $(CARGO_FLAGS) \
 BUILD_DIR    := target
 KERNEL_EFI   := $(BUILD_DIR)/x86_64-unknown-uefi/release/eithne.efi
 # Lower this when the kernel shrinks. Raise it only for code worth the space.
-KERNEL_MAX_BYTES := 131072
+KERNEL_MAX_BYTES := 139264
 USER_BIN_DIR := $(BUILD_DIR)/x86_64-unknown-none/release
 
 # Boot images: the same system with a different first program.

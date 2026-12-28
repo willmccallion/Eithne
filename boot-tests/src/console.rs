@@ -9,7 +9,7 @@ use crate::error::BootError;
 
 /// Longest wait for any one piece of output, booting included. Software
 /// emulation on a busy machine is slow.
-const TIME_LIMIT: Duration = Duration::from_mins(2);
+pub const TIME_LIMIT: Duration = Duration::from_mins(2);
 
 /// Printed by the kernel's panic handler.
 const PANIC_MARKER: &str = "KERNEL PANIC";

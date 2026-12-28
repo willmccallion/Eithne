@@ -10,7 +10,6 @@ mod screen;
 
 use alloc::vec::Vec;
 use core::convert::Infallible;
-use core::iter::once;
 
 use abi::Errno;
 use kernel_core::fallible::try_collect;
@@ -20,6 +19,7 @@ use uefi::boot::{MemoryType, exit_boot_services};
 use uefi::{Status, entry};
 
 use crate::arch::cpu::{disable_interrupts, halt};
+use crate::arch::paging::{InPlace, PagePermissions};
 use crate::arch::{init_interrupts, paging, serial};
 use crate::drivers::fb::FramebufferInfo;
 use crate::drivers::pci::PciAddress;
@@ -31,12 +31,18 @@ use crate::sched::stack::TaskStack;
 use crate::{fs, println, process, sched};
 
 use error::BootError;
-use image::find_image;
+use image::Image;
 use programs::{BootPrograms, FIRST_PROGRAM};
 use screen::find_framebuffer;
 
 /// The directories that programs expect.
 const DIRECTORIES: [&str; 6] = ["/bin", "/dev", "/etc", "/home", "/tmp", "/var"];
+
+/// The firmware does not say where its code ends and its variables start.
+const FIRMWARE_PERMISSIONS: PagePermissions = PagePermissions {
+    writable: true,
+    executable: true,
+};
 
 /// The machine while the kernel starts.
 struct Machine<Stage> {
@@ -47,12 +53,12 @@ struct Machine<Stage> {
 
 /// The firmware is still there, and lends its services.
 struct Firmware {
-    image: MemoryRegion,
+    image: Image,
 }
 
 /// The firmware is gone, and the kernel has a heap.
 struct OwnMemory {
-    image: MemoryRegion,
+    image: Image,
     /// What the services of the firmware need that outlast booting.
     services: Vec<MemoryRegion>,
     firmware_memory: Vec<MemoryRegion>,
@@ -102,7 +108,7 @@ impl Machine<Firmware> {
                 .map_err(|error| BootError::Firmware("open the boot disk", error))?,
             framebuffer: find_framebuffer(),
             stage: Firmware {
-                image: find_image()
+                image: Image::find()
                     .map_err(|error| BootError::Firmware("find its own image", error))?,
             },
         })
@@ -142,10 +148,15 @@ impl Machine<OwnMemory> {
 
     /// Must run on the kernel's own stack.
     fn replace_mappings(self) -> Result<Machine<DevicesMapped>, BootError> {
-        let in_place = once(&self.stage.image).chain(&self.stage.services);
+        let sections = self.stage.image.sections();
+        let sections = sections.map_err(|errno| BootError::Kernel("read its own image", errno))?;
+        let services = self.stage.services.iter().map(|&region| InPlace {
+            region,
+            permissions: FIRMWARE_PERMISSIONS,
+        });
         // SAFETY: the kernel's stack and heap are in the direct map, interrupts
         // are off, and there are no tasks at this stage.
-        unsafe { paging::keep_only_in_place(in_place) }
+        unsafe { paging::keep_only_in_place(sections.chain(services)) }
             .map_err(|error| BootError::Kernel("map its own image", Errno::from(error)))?;
 
         // The firmware may have put the memory of devices behind all other.

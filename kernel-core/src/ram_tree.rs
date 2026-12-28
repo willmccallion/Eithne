@@ -5,8 +5,9 @@ use alloc::vec::Vec;
 
 use abi::{DirEntry, Errno, FileType, NAME_MAX, Stat};
 
-use crate::fallible::{try_add_zeros, try_collect, try_copy_text, try_insert, try_push};
+use crate::fallible::{try_collect, try_copy_text, try_insert, try_push};
 use crate::file_system::{NodeId, NodeKind};
+use crate::paged_bytes::PagedBytes;
 
 /// A tree of files and directories.
 ///
@@ -32,7 +33,7 @@ struct Node {
 
 #[derive(Debug)]
 enum Contents {
-    File(Vec<u8>),
+    File(PagedBytes),
     /// Sorted by name.
     Directory(Vec<Entry>),
 }
@@ -100,10 +101,7 @@ impl RamTree {
         let Contents::File(bytes) = &self.node(node)?.contents else {
             return Err(Errno::IsADirectory);
         };
-        let rest = bytes.get(offset as usize..).unwrap_or_default();
-        let count = rest.len().min(target.len());
-        target[..count].copy_from_slice(&rest[..count]);
-        Ok(count)
+        Ok(bytes.read_at(offset as usize, target))
     }
 
     /// Stores `source` from `offset` on. Zeros fill the space between the old
@@ -113,12 +111,7 @@ impl RamTree {
     /// [`Errno::NotFound`], [`Errno::IsADirectory`] and [`Errno::NoMemory`].
     pub fn write_at(&mut self, node: NodeId, offset: u64, source: &[u8]) -> Result<usize, Errno> {
         let bytes = self.node_mut(node)?.bytes_mut()?;
-        let start = offset as usize;
-        let end = start.checked_add(source.len()).ok_or(Errno::NoMemory)?;
-        if let Some(growth) = end.checked_sub(bytes.len()) {
-            try_add_zeros(bytes, growth)?;
-        }
-        bytes[start..end].copy_from_slice(source);
+        bytes.write_at(offset as usize, source)?;
         Ok(source.len())
     }
 
@@ -127,7 +120,7 @@ impl RamTree {
     /// # Errors
     /// [`Errno::NotFound`] and [`Errno::IsADirectory`].
     pub fn truncate(&mut self, node: NodeId) -> Result<(), Errno> {
-        *self.node_mut(node)?.bytes_mut()? = Vec::new();
+        *self.node_mut(node)?.bytes_mut()? = PagedBytes::new();
         Ok(())
     }
 
@@ -239,7 +232,7 @@ fn find_entry(entries: &[Entry], name: &str) -> Result<usize, usize> {
 impl Node {
     const fn new(id: NodeId, kind: NodeKind) -> Self {
         let contents = match kind {
-            NodeKind::File => Contents::File(Vec::new()),
+            NodeKind::File => Contents::File(PagedBytes::new()),
             NodeKind::Directory => Contents::Directory(Vec::new()),
         };
         Self {
@@ -261,7 +254,7 @@ impl Node {
         }
     }
 
-    const fn bytes_mut(&mut self) -> Result<&mut Vec<u8>, Errno> {
+    const fn bytes_mut(&mut self) -> Result<&mut PagedBytes, Errno> {
         match &mut self.contents {
             Contents::File(bytes) => Ok(bytes),
             Contents::Directory(_) => Err(Errno::IsADirectory),

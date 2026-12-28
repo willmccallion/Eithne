@@ -20,6 +20,7 @@ pub mod file_system;
 pub mod input;
 pub mod keyboard;
 mod little_endian;
+mod paged_bytes;
 pub mod path;
 pub mod pe;
 pub mod ram_tree;

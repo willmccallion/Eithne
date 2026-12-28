@@ -49,6 +49,8 @@ fn run(call: Syscall, frame: &mut TrapFrame) -> SyscallResult {
         Syscall::Wait4 => process::sys_wait4(args),
         Syscall::GetPid => process::sys_getpid(),
         Syscall::GetPpid => process::sys_getppid(),
+        Syscall::SetPgid => process::sys_setpgid(args),
+        Syscall::SetForeground => process::sys_setforeground(args),
         Syscall::Kill => signal::sys_kill(args),
         Syscall::SigAction => signal::sys_sigaction(args),
         Syscall::SigProcMask => signal::sys_sigprocmask(args),

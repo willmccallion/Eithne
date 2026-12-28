@@ -15,7 +15,7 @@ use abi::{Errno, Signal, WaitStatus};
 use crate::arch::context::suspend;
 use crate::arch::cpu::{InterruptGuard, halt, wait_for_interrupt};
 use crate::arch::trap_frame::TrapFrame;
-use crate::process::Process;
+use crate::process::{Process, ProcessGroup};
 use crate::sync::IrqSpinlock;
 use scheduler::Scheduler;
 use task::{Task, TaskBody};
@@ -114,8 +114,30 @@ pub fn end_current(status: WaitStatus) -> ! {
 /// Send a signal to a process. Returns false if there is no such process.
 pub fn send_signal_to(id: TaskId, signal: Signal) -> bool {
     let is_sent = SCHEDULER.lock().send_signal(id, signal);
+    switch_if(is_sent)
+}
+
+/// Send a signal to each process of a group. Returns false if it has none.
+pub fn send_signal_to_group(group: ProcessGroup, signal: Signal) -> bool {
+    let is_sent = SCHEDULER.lock().send_signal_to_group(group, signal);
+    switch_if(is_sent)
+}
+
+/// Let the tasks that a signal went to have a turn soon. Returns `is_sent`.
+fn switch_if(is_sent: bool) -> bool {
     if is_sent {
         request_switch();
     }
     is_sent
+}
+
+/// Move the current process or a child of it to another group.
+pub fn set_group(id: TaskId, group: ProcessGroup) -> Result<(), Errno> {
+    SCHEDULER.lock().set_group(id, group)
+}
+
+/// Whether any process of a group has not ended.
+pub fn has_members(group: ProcessGroup) -> bool {
+    let mut scheduler = SCHEDULER.lock();
+    scheduler.tasks().any(|task| task.process.group == group)
 }

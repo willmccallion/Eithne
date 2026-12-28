@@ -18,9 +18,16 @@ pub const EXIT_FAILURE: u8 = 1;
 /// What the kernel takes for any child of the process, -1.
 const ANY_CHILD: usize = usize::MAX;
 
+/// What the kernel takes for no group.
+const NO_GROUP: usize = 0;
+
 /// Identifies a process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pid(pub usize);
+
+/// Identifies a group of processes, by the one that it was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessGroup(pub Pid);
 
 /// Ends the process.
 pub fn sys_exit(code: u8) -> ! {
@@ -81,6 +88,29 @@ pub fn sys_waitpid(child: Option<Pid>) -> Result<(Pid, WaitStatus), Errno> {
 pub fn sys_getpid() -> Result<Pid, Errno> {
     // SAFETY: this does not write to the program's memory.
     unsafe { syscall(Syscall::GetPid, [0; 3]) }.map(Pid)
+}
+
+/// Moves this process or a child of it to a group.
+///
+/// # Errors
+///
+/// Returns [`Errno::NotFound`] if `process` is another one or has ended.
+pub fn sys_setpgid(process: Pid, group: ProcessGroup) -> Result<(), Errno> {
+    let ProcessGroup(Pid(group)) = group;
+    // SAFETY: this does not write to the program's memory.
+    unsafe { syscall(Syscall::SetPgid, [process.0, group, 0]) }.map(drop)
+}
+
+/// Makes Ctrl+C interrupt each process of `group`. With `None`, it interrupts
+/// the next program that reads the console.
+///
+/// # Errors
+///
+/// Returns [`Errno::NotFound`] if every process of `group` has ended.
+pub fn sys_setforeground(group: Option<ProcessGroup>) -> Result<(), Errno> {
+    let group = group.map_or(NO_GROUP, |ProcessGroup(Pid(number))| number);
+    // SAFETY: this does not write to the program's memory.
+    unsafe { syscall(Syscall::SetForeground, [group, 0, 0]) }.map(drop)
 }
 
 /// Starts a child process that exits with the code that `body` returns.

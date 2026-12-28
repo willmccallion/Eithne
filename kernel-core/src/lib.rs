@@ -14,6 +14,7 @@ pub mod arguments;
 pub mod block_device;
 pub mod buddy;
 pub mod elf;
+pub mod ext2;
 pub mod fallible;
 pub mod fd_table;
 pub mod file_system;

@@ -27,6 +27,7 @@
           packages = [
             rustToolchain
             pkgs.qemu
+            pkgs.e2fsprogs
           ];
 
           OVMF_X64 = "${ovmf}/FV/OVMF.fd";

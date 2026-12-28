@@ -44,9 +44,9 @@ pub trait BlockDevice: Sync {
     /// [`Errno::Io`] if the device fails.
     fn read_at(&self, offset: u64, target: &mut [u8]) -> Result<usize, Errno> {
         let length = length_before(self.size(), offset, target.len());
-        for piece in pieces(offset, length) {
+        for piece in pieces(offset, length, BLOCK_SIZE) {
             let mut block = [0; BLOCK_SIZE];
-            self.read_block(piece.index, &mut block)?;
+            self.read_block(BlockIndex(piece.index), &mut block)?;
             target[piece.in_buffer].copy_from_slice(&block[piece.in_block]);
         }
         Ok(length)
@@ -64,13 +64,14 @@ pub trait BlockDevice: Sync {
         if length == 0 && !source.is_empty() {
             return Err(Errno::NoSpace);
         }
-        for piece in pieces(offset, length) {
+        for piece in pieces(offset, length, BLOCK_SIZE) {
+            let index = BlockIndex(piece.index);
             let mut block = [0; BLOCK_SIZE];
             if piece.in_block.len() < BLOCK_SIZE {
-                self.read_block(piece.index, &mut block)?;
+                self.read_block(index, &mut block)?;
             }
             block[piece.in_block].copy_from_slice(&source[piece.in_buffer]);
-            self.write_block(piece.index, &block)?;
+            self.write_block(index, &block)?;
         }
         Ok(length)
     }
@@ -83,26 +84,27 @@ fn length_before(end: u64, offset: u64, length: usize) -> usize {
 }
 
 /// The part of a transfer that is in one block.
-struct Piece {
-    index: BlockIndex,
-    in_block: Range<usize>,
-    in_buffer: Range<usize>,
+pub(crate) struct Piece {
+    /// Which block, counted from the start of what is read or written.
+    pub(crate) index: u64,
+    pub(crate) in_block: Range<usize>,
+    pub(crate) in_buffer: Range<usize>,
 }
 
 /// Splits a transfer of `length` bytes from `offset` on where blocks end.
-fn pieces(offset: u64, length: usize) -> impl Iterator<Item = Piece> {
+pub(crate) fn pieces(offset: u64, length: usize, block_size: usize) -> impl Iterator<Item = Piece> {
     let mut done = 0;
     from_fn(move || {
         if done == length {
             return None;
         }
         let position = offset + done as u64;
-        let start = (position % BLOCK_SIZE as u64) as usize;
-        let count = (BLOCK_SIZE - start).min(length - done);
+        let start = (position % block_size as u64) as usize;
+        let count = (block_size - start).min(length - done);
         let in_buffer = done..done + count;
         done += count;
         Some(Piece {
-            index: BlockIndex(position / BLOCK_SIZE as u64),
+            index: position / block_size as u64,
             in_block: start..start + count,
             in_buffer,
         })

@@ -1,7 +1,7 @@
 //! What the CPU does for each interrupt: run a stub, which leads to a handler.
 
 use core::arch::{asm, global_asm};
-use core::array::from_fn;
+use core::cell::UnsafeCell;
 
 use super::exception::{BREAKPOINT, DOUBLE_FAULT, NMI, handle_exception};
 use super::gdt::{DOUBLE_FAULT_STACK_INDEX, KERNEL_CS, NMI_STACK_INDEX, TablePointer};
@@ -9,7 +9,6 @@ use super::interrupts::{FIRST_VECTOR, LAST_VECTOR, handle_interrupt};
 use super::trap_frame::{TrapFrame, push_registers};
 use crate::println;
 use crate::sched::check_resched;
-use crate::sync::Once;
 
 /// Last vector that the CPU reserves for exceptions.
 const LAST_EXCEPTION: u8 = FIRST_VECTOR - 1;
@@ -43,12 +42,26 @@ struct Gate {
     reserved: u32,
 }
 
+/// A gate for every vector.
 #[repr(C, align(16))]
-struct GateTable([Gate; 256]);
+struct GateTable(UnsafeCell<[Gate; 256]>);
 
-static GATES: Once<GateTable> = Once::new();
+// SAFETY: only `init` changes the table, and nothing else uses it before that.
+unsafe impl Sync for GateTable {}
+
+static GATES: GateTable = GateTable(UnsafeCell::new([Gate::MISSING; 256]));
 
 impl Gate {
+    const MISSING: Self = Self {
+        handler_low: 0,
+        selector: 0,
+        stack_index: 0,
+        attributes: 0,
+        handler_middle: 0,
+        handler_high: 0,
+        reserved: 0,
+    };
+
     fn for_vector(vector: u8) -> Self {
         // SAFETY: the assembly below has this many stubs of this size.
         let stubs = unsafe { &interrupt_stubs };
@@ -71,14 +84,19 @@ impl Gate {
     }
 }
 
-/// Handle interrupts here. The kernel's segments must be loaded.
-pub fn init() {
-    let gates = GateTable(from_fn(|vector| Gate::for_vector(vector as u8)));
-    if let Some(gates) = GATES.set(gates) {
-        let pointer = TablePointer::to(gates);
-        // SAFETY: every gate leads to a stub, and the table stays in place.
-        unsafe { asm!("lidt [{}]", in(reg) &raw const pointer, options(nostack)) };
+/// Handle interrupts here.
+///
+/// # Safety
+/// The kernel's segments must be loaded, and this must not have run before.
+pub unsafe fn init() {
+    // SAFETY: the table is not in use before this.
+    let gates = unsafe { &mut *GATES.0.get() };
+    for (vector, gate) in (0..=u8::MAX).zip(gates) {
+        *gate = Gate::for_vector(vector);
     }
+    let pointer = TablePointer::to(&GATES);
+    // SAFETY: every gate leads to a stub, and the table stays in place.
+    unsafe { asm!("lidt [{}]", in(reg) &raw const pointer, options(nostack)) };
 }
 
 unsafe extern "C" {

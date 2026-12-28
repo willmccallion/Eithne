@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::ffi::CStr;
 
 use libsys::file::{Fd, OpenFile, Pipe, STDIN, STDOUT, sys_close, sys_dup2, sys_pipe};
-use libsys::io::{print, print_bytes, println, report};
+use libsys::io::{eprintln, report};
 use libsys::process::{Pid, exec, spawn, wait_for};
 use libsys::{Errno, OpenFlags, Signal, WaitStatus};
 
@@ -174,11 +174,9 @@ fn program_path(name: &CStr) -> Result<CString, Errno> {
 fn report_signal(name: &CStr, status: WaitStatus) {
     match status {
         WaitStatus::Exited(_) | WaitStatus::Signaled(Signal::BrokenPipe) => {}
-        WaitStatus::Signaled(Signal::Interrupt) => println("^C"),
+        WaitStatus::Signaled(Signal::Interrupt) => eprintln(&[b"^C"]),
         WaitStatus::Signaled(signal) => {
-            print_bytes(name.to_bytes());
-            print(": ended by ");
-            println(signal.name());
+            eprintln(&[name.to_bytes(), b": ended by ", signal.name().as_bytes()]);
         }
     }
 }

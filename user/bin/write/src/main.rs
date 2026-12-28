@@ -6,7 +6,7 @@
 use core::ffi::CStr;
 
 use libsys::file::{OpenFile, write_all};
-use libsys::io::{println, report};
+use libsys::io::{report, report_usage};
 use libsys::process::{EXIT_FAILURE, EXIT_SUCCESS};
 use libsys::program::Arguments;
 use libsys::{Errno, OpenFlags, entry_point};
@@ -16,7 +16,7 @@ entry_point!(write_arguments);
 fn write_arguments(mut arguments: Arguments) -> u8 {
     let path = arguments.next();
     let Some(path) = path.filter(|_| !arguments.is_empty()) else {
-        println("usage: write <path> <text> ...");
+        report_usage("write", "<path> <text> ...");
         return EXIT_FAILURE;
     };
     match write_words(path, arguments) {

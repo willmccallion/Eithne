@@ -10,7 +10,7 @@ mod line;
 mod run;
 mod syntax;
 
-use libsys::io::{CLR_CYAN, CLR_RED, CLR_RESET, print, println};
+use libsys::io::{CLR_CYAN, CLR_RED, CLR_RESET, eprintln, print};
 use libsys::process::{EXIT_FAILURE, EXIT_SUCCESS};
 use libsys::program::Arguments;
 use libsys::signal::{call_handler, sys_sigaction};
@@ -54,9 +54,11 @@ fn run_lines() -> Result<(), Errno> {
 }
 
 fn print_error(message: &str) {
-    print(CLR_RED);
-    print("error");
-    print(CLR_RESET);
-    print(": ");
-    println(message);
+    eprintln(&[
+        CLR_RED.as_bytes(),
+        b"error",
+        CLR_RESET.as_bytes(),
+        b": ",
+        message.as_bytes(),
+    ]);
 }

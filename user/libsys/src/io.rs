@@ -64,18 +64,26 @@ pub fn print_num(number: u64) {
     print_bytes(&digits[start..]);
 }
 
+/// Prints the parts of a message to standard error, and ends the line.
+pub fn eprintln(parts: &[&[u8]]) {
+    for part in parts.iter().chain(&[b"\n".as_slice()]) {
+        // There is nowhere to report that this failed too.
+        let _ = write_all(STDERR, part);
+    }
+}
+
 /// Tells the user what `program` could not do something with, and why.
 pub fn report(program: &str, subject: &CStr, errno: Errno) {
-    let parts = [
+    eprintln(&[
         program.as_bytes(),
         b": ",
         subject.to_bytes(),
         b": ",
         errno.name().as_bytes(),
-        b"\n",
-    ];
-    for part in parts {
-        // There is nowhere to report that this failed too.
-        let _ = write_all(STDERR, part);
-    }
+    ]);
+}
+
+/// Tells the user which arguments `program` takes.
+pub fn report_usage(program: &str, arguments: &str) {
+    eprintln(&[b"usage: ", program.as_bytes(), b" ", arguments.as_bytes()]);
 }

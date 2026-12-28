@@ -6,7 +6,7 @@
 use core::ffi::CStr;
 
 use libsys::file::sys_stat;
-use libsys::io::{print, print_num, println};
+use libsys::io::{print, print_num, println, report_usage};
 use libsys::process::EXIT_FAILURE;
 use libsys::program::{Arguments, run_on_paths};
 use libsys::{Errno, FileType, entry_point};
@@ -15,7 +15,7 @@ entry_point!(describe_files);
 
 fn describe_files(paths: Arguments) -> u8 {
     if paths.is_empty() {
-        println("usage: stat <path> ...");
+        report_usage("stat", "<path> ...");
         return EXIT_FAILURE;
     }
     run_on_paths("stat", paths, describe_file)

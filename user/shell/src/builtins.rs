@@ -6,7 +6,7 @@ use core::ffi::CStr;
 use core::str::FromStr;
 
 use libsys::file::{STDOUT, read_directory, sys_chdir, working_directory, write_all};
-use libsys::io::{CLR_BOLD, CLR_RESET, print, print_bytes, println, report};
+use libsys::io::{CLR_BOLD, CLR_RESET, print, print_bytes, println, report, report_usage};
 use libsys::process::{EXIT_FAILURE, EXIT_SUCCESS, Pid, sys_exit};
 use libsys::signal::sys_kill;
 use libsys::{Errno, Signal};
@@ -37,12 +37,7 @@ impl Builtin {
         match (self.action)(arguments) {
             Ok(()) => return EXIT_SUCCESS,
             Err(Failure::Refused { subject, errno }) => report(self.name, subject, errno),
-            Err(Failure::WrongArguments) => {
-                print("usage: ");
-                print(self.name);
-                print(" ");
-                println(self.arguments);
-            }
+            Err(Failure::WrongArguments) => report_usage(self.name, self.arguments),
         }
         EXIT_FAILURE
     }

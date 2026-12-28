@@ -1,12 +1,15 @@
 //! A virtual machine running eithne.
 
 use std::io::{self, Write};
-use std::process::{Child, ChildStdin, Stdio};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Child, Stdio};
 
 use xtask::{Disk, Image, qemu};
 
 use crate::console::Console;
 use crate::error::BootError;
+use crate::monitor::Monitor;
 
 /// The least memory eithne has to run in. The firmware takes most of it and
 /// does not start with much less.
@@ -21,8 +24,9 @@ const ENTER: u8 = b'\r';
 #[derive(Debug)]
 pub struct Machine {
     qemu: Child,
-    keyboard: ChildStdin,
+    serial_port: UnixStream,
     console: Console,
+    monitor: Monitor,
 }
 
 impl Machine {
@@ -32,21 +36,26 @@ impl Machine {
     ///
     /// Fails if the firmware or QEMU cannot be found.
     pub fn boot(image: Image) -> Result<Self, BootError> {
-        let mut qemu = qemu(image, Disk::Discarded)
+        let (serial_port, serial_end) = connection()?;
+        let (monitor, monitor_end) = connection()?;
+        let output = serial_port.try_clone().map_err(no_connection)?;
+        let qemu = qemu(image, Disk::Discarded)
             .map_err(BootError::Setup)?
             .args(["-accel", "tcg", "-m", MEMORY])
-            .args(["-display", "none", "-no-reboot"])
-            .args(["-serial", "stdio", "-monitor", "none"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .args(["-display", "none", "-no-reboot", "-monitor", "none"])
+            .args(["-chardev", "socket,id=serial,fd=0"])
+            .args(["-serial", "chardev:serial"])
+            .args(["-chardev", "socket,id=monitor,fd=1"])
+            .args(["-qmp", "chardev:monitor"])
+            .stdin(serial_end)
+            .stdout(monitor_end)
             .spawn()
-            .map_err(|source| host_error("start qemu-system-x86_64", source))?;
-        let keyboard = qemu.stdin.take().ok_or_else(|| lost_pipe("input"))?;
-        let output = qemu.stdout.take().ok_or_else(|| lost_pipe("output"))?;
+            .map_err(|source| BootError::host("start qemu-system-x86_64", source))?;
         Ok(Self {
             qemu,
-            keyboard,
+            serial_port,
             console: Console::new(output),
+            monitor: Monitor::new(monitor)?,
         })
     }
 
@@ -97,6 +106,16 @@ impl Machine {
         self.send(&[key])
     }
 
+    /// Presses a key of the keyboard, or several at once as in `ctrl-c`. All
+    /// other functions type into the serial port.
+    ///
+    /// # Errors
+    ///
+    /// Fails if QEMU does not know the key or has stopped.
+    pub fn press_on_keyboard(&mut self, keys: &str) -> Result<(), BootError> {
+        self.monitor.run(&format!("sendkey {keys}"))
+    }
+
     /// Returns what the machine prints before the next `expected`.
     ///
     /// # Errors
@@ -113,10 +132,9 @@ impl Machine {
     }
 
     fn send(&mut self, keys: &[u8]) -> Result<(), BootError> {
-        self.keyboard
+        self.serial_port
             .write_all(keys)
-            .and_then(|()| self.keyboard.flush())
-            .map_err(|source| host_error("type into QEMU", source))
+            .map_err(|source| BootError::host("type into QEMU", source))
     }
 }
 
@@ -128,16 +146,12 @@ impl Drop for Machine {
     }
 }
 
-fn lost_pipe(stream: &str) -> BootError {
-    host_error(
-        &format!("open QEMU's {stream}"),
-        io::Error::from(io::ErrorKind::BrokenPipe),
-    )
+/// Returns the test's end and QEMU's end of a new connection.
+fn connection() -> Result<(UnixStream, Stdio), BootError> {
+    let (own_end, qemu_end) = UnixStream::pair().map_err(no_connection)?;
+    Ok((own_end, OwnedFd::from(qemu_end).into()))
 }
 
-fn host_error(attempt: &str, source: io::Error) -> BootError {
-    BootError::Host {
-        attempt: attempt.to_owned(),
-        source,
-    }
+fn no_connection(source: io::Error) -> BootError {
+    BootError::host("connect to QEMU", source)
 }

@@ -6,6 +6,7 @@
 mod console;
 mod error;
 mod machine;
+mod monitor;
 
 pub use error::BootError;
 pub use machine::Machine;

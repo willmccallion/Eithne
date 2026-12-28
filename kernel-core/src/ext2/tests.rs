@@ -51,19 +51,22 @@ impl BlockDevice for MemoryDisk {
         (self.bytes.lock().unwrap().len() / BLOCK_SIZE) as u64
     }
 
-    fn read_block(&self, index: BlockIndex, block: &mut Block) -> Result<(), Errno> {
-        let start = index.0 as usize * BLOCK_SIZE;
-        block.copy_from_slice(&self.bytes.lock().unwrap()[start..start + BLOCK_SIZE]);
+    fn read_blocks(&self, first: BlockIndex, blocks: &mut [Block]) -> Result<(), Errno> {
+        let start = first.0 as usize * BLOCK_SIZE;
+        let target = blocks.as_flattened_mut();
+        target.copy_from_slice(&self.bytes.lock().unwrap()[start..start + target.len()]);
         Ok(())
     }
 
-    fn write_block(&self, index: BlockIndex, block: &Block) -> Result<(), Errno> {
-        let start = index.0 as usize * BLOCK_SIZE;
+    /// The power can fail between any two blocks.
+    fn write_blocks(&self, first: BlockIndex, blocks: &[Block]) -> Result<(), Errno> {
+        let start = first.0 as usize * BLOCK_SIZE;
         let left = self.writes_left.load(Ordering::Relaxed);
-        if left > 0 {
-            self.writes_left.store(left - 1, Ordering::Relaxed);
-            self.bytes.lock().unwrap()[start..start + BLOCK_SIZE].copy_from_slice(block);
-        }
+        let stored = &blocks[..blocks.len().min(left)];
+        self.writes_left
+            .store(left - stored.len(), Ordering::Relaxed);
+        let stored = stored.as_flattened();
+        self.bytes.lock().unwrap()[start..start + stored.len()].copy_from_slice(stored);
         Ok(())
     }
 }

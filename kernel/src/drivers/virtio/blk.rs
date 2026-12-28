@@ -95,7 +95,7 @@ struct Header {
     block: u64,
 }
 
-/// The memory that the driver and the disk share.
+/// The memory with which the driver and the disk agree on requests.
 #[repr(C)]
 struct SharedPage {
     descriptors: [Volatile<Descriptor>; QUEUE_SIZE],
@@ -103,10 +103,14 @@ struct SharedPage {
     used: Ring<UsedEntry>,
     header: Volatile<Header>,
     outcome: Volatile<u8>,
-    /// Single bytes, because a volatile copy of the whole block compiles to an
-    /// instruction for each byte.
-    block: [Volatile<u8>; BLOCK_SIZE],
 }
+
+/// The blocks of a request. Single bytes, because a volatile copy of a whole
+/// block compiles to an instruction for each byte.
+type SharedBlocks = [Volatile<u8>; PAGE_SIZE];
+
+/// How many blocks a request can have.
+const REQUEST_BLOCKS: usize = PAGE_SIZE / BLOCK_SIZE;
 
 const _: () = assert!(size_of::<SharedPage>() <= PAGE_SIZE);
 
@@ -127,6 +131,9 @@ struct Ready {
     /// Never freed, because a disk that stops answering may still use it.
     page: Shared<SharedPage>,
     page_start: PhysAddr,
+    /// Never freed either.
+    blocks: Shared<SharedBlocks>,
+    blocks_start: PhysAddr,
     doorbell: Doorbell,
 }
 
@@ -170,6 +177,9 @@ impl VirtioBlk<Negotiated> {
         // freed.
         let page: Shared<SharedPage> = unsafe { Shared::at(phys_to_virt(page_start)) };
         page.available.flags.write(NO_INTERRUPTS);
+        let blocks_start = alloc_zeroed_frame().ok_or(SetupError::NoMemory)?;
+        // SAFETY: a page consists of this many bytes, and it is never freed.
+        let blocks: Shared<SharedBlocks> = unsafe { Shared::at(phys_to_virt(blocks_start)) };
 
         let addresses = QueueAddresses {
             descriptors: page_start.offset(offset_of!(SharedPage, descriptors) as u64),
@@ -185,6 +195,8 @@ impl VirtioBlk<Negotiated> {
             state: Ready {
                 page,
                 page_start,
+                blocks,
+                blocks_start,
                 doorbell,
             },
         })
@@ -200,31 +212,41 @@ impl VirtioBlk<Ready> {
         }
     }
 
-    fn read(&self, index: BlockIndex, block: &mut Block) -> Result<(), RequestError> {
-        self.request(Operation::Read, index)?;
-        for (byte, shared) in block.iter_mut().zip(&self.state.page.block) {
+    /// Fill `blocks`, of which there can be [`REQUEST_BLOCKS`].
+    fn read(&self, first: BlockIndex, blocks: &mut [Block]) -> Result<(), RequestError> {
+        let bytes = blocks.as_flattened_mut();
+        self.request(Operation::Read, first, bytes.len())?;
+        for (byte, shared) in bytes.iter_mut().zip(&*self.state.blocks) {
             *byte = shared.read();
         }
         Ok(())
     }
 
-    fn write(&self, index: BlockIndex, block: &Block) -> Result<(), RequestError> {
-        for (byte, shared) in block.iter().zip(&self.state.page.block) {
+    /// Store `blocks`, of which there can be [`REQUEST_BLOCKS`].
+    fn write(&self, first: BlockIndex, blocks: &[Block]) -> Result<(), RequestError> {
+        let bytes = blocks.as_flattened();
+        for (byte, shared) in bytes.iter().zip(&*self.state.blocks) {
             shared.write(*byte);
         }
-        self.request(Operation::Write, index)
+        self.request(Operation::Write, first, bytes.len())
     }
 
-    /// Have the disk move a block to or from the shared page.
-    fn request(&self, operation: Operation, index: BlockIndex) -> Result<(), RequestError> {
+    /// Have the disk move blocks to or from the shared memory.
+    fn request(
+        &self,
+        operation: Operation,
+        first: BlockIndex,
+        size_bytes: usize,
+    ) -> Result<(), RequestError> {
         let page = &self.state.page;
         page.header.write(Header {
             operation: operation as u32,
             reserved: 0,
-            block: index.0,
+            block: first.0,
         });
         page.outcome.write(OUTCOME_PENDING);
-        for (slot, descriptor) in page.descriptors.iter().zip(self.describe(operation)) {
+        let descriptors = self.describe(operation, size_bytes);
+        for (slot, descriptor) in page.descriptors.iter().zip(descriptors) {
             slot.write(descriptor);
         }
 
@@ -242,25 +264,28 @@ impl VirtioBlk<Ready> {
     }
 
     /// The parts of a request, in the order that the standard requires.
-    fn describe(&self, operation: Operation) -> [Descriptor; REQUEST_PARTS] {
+    fn describe(&self, operation: Operation, size_bytes: usize) -> [Descriptor; REQUEST_PARTS] {
         let block_flags = match operation {
             Operation::Read => DESCRIPTOR_FOR_DEVICE,
             Operation::Write => 0,
         };
+        let in_page = |offset: usize| self.state.page_start.offset(offset as u64);
+        let header = in_page(offset_of!(SharedPage, header));
+        let outcome = in_page(offset_of!(SharedPage, outcome));
         let parts = [
-            (offset_of!(SharedPage, header), size_of::<Header>(), 0),
-            (offset_of!(SharedPage, block), BLOCK_SIZE, block_flags),
-            (offset_of!(SharedPage, outcome), 1, DESCRIPTOR_FOR_DEVICE),
+            (header, size_of::<Header>(), 0),
+            (self.state.blocks_start, size_bytes, block_flags),
+            (outcome, 1, DESCRIPTOR_FOR_DEVICE),
         ];
         array::from_fn(|position| {
-            let (offset, length, flags) = parts[position];
+            let (address, length, flags) = parts[position];
             let continues = if position + 1 < REQUEST_PARTS {
                 DESCRIPTOR_CONTINUES
             } else {
                 0
             };
             Descriptor {
-                address: self.state.page_start.offset(offset as u64).as_u64(),
+                address: address.as_u64(),
                 length: length as u32,
                 flags: flags | continues,
                 next: position as u16 + 1,
@@ -320,13 +345,22 @@ impl BlockDevice for Disk {
         self.block_count
     }
 
-    fn read_block(&self, index: BlockIndex, block: &mut Block) -> Result<(), Errno> {
-        self.with_driver(|driver| driver.read(index, block))
+    fn read_blocks(&self, first: BlockIndex, blocks: &mut [Block]) -> Result<(), Errno> {
+        requests_from(first)
+            .zip(blocks.chunks_mut(REQUEST_BLOCKS))
+            .try_for_each(|(first, blocks)| self.with_driver(|driver| driver.read(first, blocks)))
     }
 
-    fn write_block(&self, index: BlockIndex, block: &Block) -> Result<(), Errno> {
-        self.with_driver(|driver| driver.write(index, block))
+    fn write_blocks(&self, first: BlockIndex, blocks: &[Block]) -> Result<(), Errno> {
+        requests_from(first)
+            .zip(blocks.chunks(REQUEST_BLOCKS))
+            .try_for_each(|(first, blocks)| self.with_driver(|driver| driver.write(first, blocks)))
     }
+}
+
+/// The first block of each request, if all but the last are as large as possible.
+fn requests_from(first: BlockIndex) -> impl Iterator<Item = BlockIndex> {
+    (first.0..).step_by(REQUEST_BLOCKS).map(BlockIndex)
 }
 
 static DISK: Once<Disk> = Once::new();

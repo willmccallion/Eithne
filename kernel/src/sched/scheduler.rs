@@ -9,6 +9,7 @@ use super::slot::Slot;
 use super::task::{Blocked, Ended, Ready, Running, Task, TaskBody, TaskId};
 use super::wait_queue::WaitQueueId;
 use crate::arch::paging::{kernel_cr3, load_page_tables};
+use crate::process::ProcessGroup;
 
 /// Why a task gives up the CPU.
 #[derive(Clone, Copy)]
@@ -151,18 +152,44 @@ impl Scheduler {
         self.slots.iter_mut().filter_map(Slot::task_mut)
     }
 
-    /// Post a signal to a task, waking it if it is blocked in a system call
-    /// that the signal interrupts. Returns false if there is no such task.
+    /// Post a signal to a task. Returns false if there is no such task.
     pub fn send_signal(&mut self, id: TaskId, signal: Signal) -> bool {
-        let Some(task) = self.tasks().find(|task| task.id == id) else {
-            return false;
-        };
-        let signals = &mut task.process.signals;
-        signals.post(signal);
-        if signals.has_deliverable() {
-            let _ = self.wake(|task| task.body().id == id);
+        self.send_signal_if(|task| task.id == id, signal)
+    }
+
+    /// Post a signal to each task of a group. Returns false if it has none. The
+    /// first process never gets such a signal, as it looks after all others.
+    pub fn send_signal_to_group(&mut self, group: ProcessGroup, signal: Signal) -> bool {
+        self.send_signal_if(
+            |task| task.process.group == group && task.id != TaskId::FIRST,
+            signal,
+        )
+    }
+
+    /// Post a signal to some tasks, waking those that are blocked in a system
+    /// call that it interrupts. Returns whether there were any.
+    fn send_signal_if(&mut self, is_target: impl Fn(&TaskBody) -> bool, signal: Signal) -> bool {
+        let mut has_target = false;
+        for task in self.tasks().filter(|task| is_target(task)) {
+            task.process.signals.post(signal);
+            has_target = true;
         }
-        true
+        let _ = self.wake(|task| {
+            let task = task.body();
+            is_target(task) && task.process.signals.has_deliverable()
+        });
+        has_target
+    }
+
+    /// Move the current task or a child of it to another group.
+    pub fn set_group(&mut self, id: TaskId, group: ProcessGroup) -> Result<(), Errno> {
+        let current = self.current().ok_or(Errno::Io)?.id;
+        let member = self
+            .tasks()
+            .find(|task| task.id == id && (id == current || task.process.parent == Some(current)))
+            .ok_or(Errno::NotFound)?;
+        member.process.group = group;
+        Ok(())
     }
 
     /// Wake the tasks that wait in `queue`. Returns whether there were any.

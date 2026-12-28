@@ -46,6 +46,12 @@ impl InputBuffer {
         }
     }
 
+    /// Lets `accept` have a request to interrupt instead of the next reader. If
+    /// it returns false, the request goes on waiting.
+    pub fn offer_interrupt(&mut self, accept: impl FnOnce() -> bool) {
+        self.is_interrupted = self.is_interrupted && !accept();
+    }
+
     /// Moves as much to `out` as there is and fits. `None` if that is nothing.
     pub fn read(&mut self, out: &mut [u8]) -> Option<Input> {
         if self.is_interrupted {
@@ -102,6 +108,21 @@ mod tests {
         let mut input = InputBuffer::new();
         input.push(CTRL_C);
         assert_eq!(input.read(&mut [0; 4]), Some(Input::Interrupt));
+        assert_eq!(input.read(&mut [0; 4]), None);
+    }
+
+    #[test]
+    fn an_interrupt_is_offered_until_it_is_accepted() {
+        let mut input = InputBuffer::new();
+        input.offer_interrupt(|| unreachable!("nothing was typed"));
+        input.push(CTRL_C);
+        input.offer_interrupt(|| false);
+        let mut is_offered = false;
+        input.offer_interrupt(|| {
+            is_offered = true;
+            true
+        });
+        assert!(is_offered);
         assert_eq!(input.read(&mut [0; 4]), None);
     }
 

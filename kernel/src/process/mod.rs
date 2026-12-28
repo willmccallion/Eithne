@@ -25,6 +25,11 @@ pub use exec::exec;
 pub use exit::exit;
 pub use fork::fork;
 
+/// Processes that Ctrl+C interrupts together. The group has the ID of the
+/// process that it was made for, which may have ended since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessGroup(pub TaskId);
+
 /// What belongs to one process.
 pub struct Process {
     pub memory: AddressSpace,
@@ -35,6 +40,7 @@ pub struct Process {
     pub working_directory: AbsolutePath,
     /// `None` for the first process.
     pub parent: Option<TaskId>,
+    pub group: ProcessGroup,
     /// Whether it was told to end so that others can have its memory.
     pub is_ending_for_memory: bool,
 }
@@ -54,6 +60,7 @@ pub fn start_first(path: &AbsolutePath) -> Result<TaskId, Errno> {
         signals: SignalState::new(),
         working_directory: AbsolutePath::root(),
         parent: None,
+        group: ProcessGroup(TaskId::FIRST),
         is_ending_for_memory: false,
     };
     sched::spawn(process, first_frame)

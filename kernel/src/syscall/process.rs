@@ -8,9 +8,10 @@ use kernel_core::fallible::try_push;
 
 use super::read_path;
 use crate::arch::trap_frame::TrapFrame;
+use crate::drivers::input::set_foreground;
 use crate::mm::user_memory::{UserPtr, read_c_string};
 use crate::process::loader::STACK_SIZE;
-use crate::process::{exec, exit, fork, with_current_process};
+use crate::process::{ProcessGroup, exec, exit, fork, with_current_process};
 use crate::sched::{self, Child, TaskId, wait_for_child};
 
 /// How much of a program's stack its arguments can take up.
@@ -69,6 +70,26 @@ pub fn sys_getpid() -> SyscallResult {
 /// `sys_getppid() -> parent pid`
 pub fn sys_getppid() -> SyscallResult {
     with_current_process(|process| Ok(process.parent.map_or(0, |parent| parent.0 as usize)))
+}
+
+/// `sys_setpgid(pid, group) -> 0`
+pub fn sys_setpgid(args: &[usize; 6]) -> SyscallResult {
+    let pid = TaskId(args[0] as u64);
+    let group = ProcessGroup(TaskId(args[1] as u64));
+    sched::set_group(pid, group)?;
+    Ok(0)
+}
+
+/// What programs pass to `sys_setforeground` for no group.
+const NO_GROUP: usize = 0;
+
+/// `sys_setforeground(group) -> 0`
+pub fn sys_setforeground(args: &[usize; 6]) -> SyscallResult {
+    set_foreground(match args[0] {
+        NO_GROUP => None,
+        group => Some(ProcessGroup(TaskId(group as u64))),
+    })?;
+    Ok(0)
 }
 
 /// What programs pass to `sys_wait4` to wait for any child, -1.

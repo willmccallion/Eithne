@@ -21,6 +21,10 @@ numbered_enum! {
         SigProcMask = 14,
         /// `sigreturn()` resumes the code a signal handler interrupted.
         SigReturn = 15,
+        /// `setforeground(group)` chooses the process group that Ctrl+C
+        /// interrupts. With 0, it interrupts the next program that reads the
+        /// console. Linux does this with `ioctl`.
+        SetForeground = 16,
         /// `pipe(fds)` fills in the read end, then the write end.
         Pipe = 22,
         /// `dup2(old_fd, new_fd)` returns `new_fd`.
@@ -45,6 +49,9 @@ numbered_enum! {
         MkDir = 83,
         /// `unlink(path)`.
         Unlink = 87,
+        /// `setpgid(pid, group)` moves the caller or a child of it to a process
+        /// group, which has the ID of one of its processes.
+        SetPgid = 109,
         /// `getppid()` returns 0 if the process has no parent.
         GetPpid = 110,
         /// `poweroff()` turns the machine off and does not return.

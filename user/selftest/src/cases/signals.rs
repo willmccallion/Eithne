@@ -6,7 +6,9 @@ use core::ptr;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use libsys::file::{sys_pipe, sys_read, sys_write};
-use libsys::process::{Pid, spawn, sys_getpid, wait_for};
+use libsys::process::{
+    Pid, ProcessGroup, spawn, sys_getpid, sys_setforeground, sys_setpgid, wait_for,
+};
 use libsys::signal::{call_handler, sys_kill, sys_sigaction};
 use libsys::{Errno, Signal, SignalAction, SignalSet, Syscall, WaitStatus};
 
@@ -24,6 +26,8 @@ pub const CASES: &[Case] = cases![
     handler_can_hold_back_other_signals,
     kill_cannot_be_caught,
     the_first_process_gets_no_signals,
+    only_the_process_and_its_children_change_groups,
+    an_ended_group_cannot_be_in_the_foreground,
     handler_in_kernel_memory_is_refused,
     signal_without_a_stack_ends_the_process,
     made_up_signal_frame_ends_the_process,
@@ -153,6 +157,45 @@ fn the_first_process_gets_no_signals() -> Result<(), Failure> {
     expect(
         failed_with(sys_kill(Pid(1), Signal::Kill), Errno::PermissionDenied),
         "kill refuses the process",
+    )
+}
+
+fn only_the_process_and_its_children_change_groups() -> Result<(), Failure> {
+    let own = sys_getpid()?;
+    let group = ProcessGroup(own);
+    sys_setpgid(own, group)?;
+    let pipe = sys_pipe()?;
+    let child = spawn(|| {
+        let _ = sys_read(pipe.reader, &mut [0; 1]);
+        u8::from(!failed_with(sys_setpgid(own, group), Errno::NotFound))
+    })?;
+    sys_setpgid(child, ProcessGroup(child))?;
+    let _ = sys_write(pipe.writer, b"!")?;
+    expect(
+        wait_for(child)? == WaitStatus::Exited(0),
+        "a child cannot move its parent",
+    )?;
+    expect(
+        failed_with(sys_setpgid(child, group), Errno::NotFound),
+        "an ended child is in no group",
+    )
+}
+
+fn an_ended_group_cannot_be_in_the_foreground() -> Result<(), Failure> {
+    let child = spawn(|| {
+        let led = sys_getpid().and_then(|own| sys_setpgid(own, ProcessGroup(own)));
+        u8::from(led.is_err())
+    })?;
+    expect(
+        wait_for(child)? == WaitStatus::Exited(0),
+        "a child can lead a group",
+    )?;
+    expect(
+        failed_with(
+            sys_setforeground(Some(ProcessGroup(child))),
+            Errno::NotFound,
+        ),
+        "the group has no processes",
     )
 }
 

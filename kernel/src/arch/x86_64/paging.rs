@@ -428,19 +428,24 @@ pub unsafe fn add_direct_map() {
 /// Nothing may use the other mappings, not even for the current stack, and
 /// there must be no tasks yet. The permissions must be enough for the kernel.
 pub unsafe fn keep_only_in_place(parts: impl Iterator<Item = InPlace>) -> Result<(), MapError> {
-    let mut kept_map = PageTable::<Pml4>::EMPTY;
+    // The CPU needs the old mappings until the new ones are complete.
+    let new_table = frame::alloc_zeroed_frame().ok_or(MapError::OutOfMemory)?;
+    // SAFETY: a table of zeroes is valid, and nothing else uses the frame.
+    let new_pml4 = unsafe { PageTable::<Pml4>::at_mut(new_table) };
     for part in parts {
-        map_in_place(&mut kept_map, &part)?;
+        map_in_place(new_pml4, &part)?;
     }
 
     // SAFETY: nothing else uses the table before the first task.
     let pml4 = unsafe { PageTable::<Pml4>::at_mut(kernel_cr3()) };
-    for (start, entry) in lower_half(&kept_map) {
+    for (start, entry) in lower_half(new_pml4) {
         *pml4.entry_mut(start) = entry;
     }
     // SAFETY: the table is in use already. This makes the CPU forget what it
     // knows of the old mappings.
     unsafe { load_page_tables(kernel_cr3()) };
+    // SAFETY: the entries are copied, so nothing uses this table any more.
+    unsafe { frame::release_frame(new_table) };
     respect_read_only_pages();
     Ok(())
 }

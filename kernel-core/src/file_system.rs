@@ -1,6 +1,7 @@
 //! What the kernel needs from a file system.
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use abi::{DirEntry, Errno, Stat};
 
@@ -18,6 +19,26 @@ pub enum NodeKind {
     File,
     /// A directory.
     Directory,
+}
+
+/// Where in a file a write starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteStart {
+    /// This many bytes after the start of the file.
+    Offset(u64),
+    /// Behind everything that the file holds by then.
+    End,
+}
+
+impl WriteStart {
+    /// The offset that this is in a file of `size` bytes.
+    #[must_use]
+    pub const fn in_file_of(self, size: u64) -> u64 {
+        match self {
+            Self::Offset(offset) => offset,
+            Self::End => size,
+        }
+    }
 }
 
 /// Files and directories, wherever they are stored.
@@ -54,12 +75,14 @@ pub trait FileSystem: Sync {
     /// wait.
     fn read_at(&self, node: NodeId, offset: u64, target: &mut [u8]) -> Result<usize, Errno>;
 
-    /// Stores `source` from `offset` on, making the file longer if need be, and
-    /// returns how much it stored.
+    /// Stores `source` from `start` on, making the file longer if need be, and
+    /// returns which part of the file it stored. Nobody else can write between
+    /// finding the end of the file and storing something there.
     ///
     /// # Errors
-    /// [`Errno::IsADirectory`], [`Errno::NoSpace`] and [`Errno::NoMemory`].
-    fn write_at(&self, node: NodeId, offset: u64, source: &[u8]) -> Result<usize, Errno>;
+    /// [`Errno::IsADirectory`], [`Errno::NoSpace`], [`Errno::NoMemory`], and
+    /// [`Errno::PermissionDenied`] if the file system never allows it.
+    fn write(&self, node: NodeId, start: WriteStart, source: &[u8]) -> Result<Range<u64>, Errno>;
 
     /// Deletes the contents of a file.
     ///

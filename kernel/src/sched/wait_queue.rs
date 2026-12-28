@@ -31,14 +31,22 @@ impl WaitQueue {
     /// and each time the queue is woken. Fails with `Interrupted` if a signal
     /// comes first.
     pub fn wait_until<T>(&self, mut poll: impl FnMut() -> Option<T>) -> Result<T, Errno> {
+        self.wait_despite_signals(|| {
+            poll().map(Ok).or_else(|| {
+                let has_signal = SCHEDULER.lock().current_has_signal();
+                has_signal.then_some(Err(Errno::Interrupted))
+            })
+        })
+    }
+
+    /// Like [`wait_until`](Self::wait_until), but signals have to wait as well.
+    /// This is for waits that end soon whatever programs do.
+    pub fn wait_despite_signals<T>(&self, mut poll: impl FnMut() -> Option<T>) -> T {
         // Nothing can wake the queue between a poll and the wait after it.
         let _interrupts_off = InterruptGuard::new();
         loop {
             if let Some(found) = poll() {
-                return Ok(found);
-            }
-            if SCHEDULER.lock().current_has_signal() {
-                return Err(Errno::Interrupted);
+                return found;
             }
             leave_current(Leave::Block(self.id()));
         }

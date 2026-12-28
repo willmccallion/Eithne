@@ -130,7 +130,7 @@ is lost is some free space, which `e2fsck` finds at the next `cargo run`. The ke
 the disk that it is in use, and `poweroff` takes that back.
 
 A task that needs the disk while another one uses it sleeps until its turn, and the timer can
-interrupt the one that has it. Only a single request to the disk, of 512 bytes, cannot be
+interrupt the one that has it. Only a single request to the disk, of at most 4 KiB, cannot be
 interrupted.
 
 **Tasks.** Every task that does not have the CPU left all its registers on its own kernel

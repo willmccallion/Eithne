@@ -1,7 +1,6 @@
 //! What the kernel needs from a disk, and access to one as a row of bytes.
 
-use core::iter::from_fn;
-use core::ops::Range;
+use core::slice;
 
 use abi::Errno;
 
@@ -20,17 +19,18 @@ pub trait BlockDevice: Sync {
     /// How many blocks the device has.
     fn block_count(&self) -> u64;
 
-    /// Fills `block` with what is stored at `index`.
+    /// Fills `blocks` with what is stored from `first` on.
     ///
     /// # Errors
-    /// [`Errno::Io`] if the device fails or has no such block.
-    fn read_block(&self, index: BlockIndex, block: &mut Block) -> Result<(), Errno>;
+    /// [`Errno::Io`] if the device fails or has too few blocks.
+    fn read_blocks(&self, first: BlockIndex, blocks: &mut [Block]) -> Result<(), Errno>;
 
-    /// Stores `block` at `index`.
+    /// Stores `blocks` from `first` on.
     ///
     /// # Errors
-    /// [`Errno::Io`] if the device fails or has no such block.
-    fn write_block(&self, index: BlockIndex, block: &Block) -> Result<(), Errno>;
+    /// [`Errno::Io`] if the device fails, maybe after storing a part, or has too
+    /// few blocks.
+    fn write_blocks(&self, first: BlockIndex, blocks: &[Block]) -> Result<(), Errno>;
 
     /// How many bytes the device stores.
     fn size(&self) -> u64 {
@@ -44,11 +44,16 @@ pub trait BlockDevice: Sync {
     /// [`Errno::Io`] if the device fails.
     fn read_at(&self, offset: u64, target: &mut [u8]) -> Result<usize, Errno> {
         let length = length_before(self.size(), offset, target.len());
-        for piece in pieces(offset, length, BLOCK_SIZE) {
-            let mut block = [0; BLOCK_SIZE];
-            self.read_block(BlockIndex(piece.index), &mut block)?;
-            target[piece.in_buffer].copy_from_slice(&block[piece.in_block]);
+        if length == 0 {
+            return Ok(0);
         }
+        let (head, rest) = target[..length].split_at_mut(head_length(offset, length));
+        let (blocks, tail) = rest.as_chunks_mut();
+        let blocks_start = offset + head.len() as u64;
+        let tail_start = blocks_start + blocks.as_flattened().len() as u64;
+        read_part(self, offset, head)?;
+        self.read_blocks(block_at(blocks_start), blocks)?;
+        read_part(self, tail_start, tail)?;
         Ok(length)
     }
 
@@ -61,54 +66,76 @@ pub trait BlockDevice: Sync {
     /// [`Errno::Io`] if the device fails, maybe after storing a part.
     fn write_at(&self, offset: u64, source: &[u8]) -> Result<usize, Errno> {
         let length = length_before(self.size(), offset, source.len());
-        if length == 0 && !source.is_empty() {
+        if source.is_empty() {
+            return Ok(0);
+        }
+        if length == 0 {
             return Err(Errno::NoSpace);
         }
-        for piece in pieces(offset, length, BLOCK_SIZE) {
-            let index = BlockIndex(piece.index);
-            let mut block = [0; BLOCK_SIZE];
-            if piece.in_block.len() < BLOCK_SIZE {
-                self.read_block(index, &mut block)?;
-            }
-            block[piece.in_block].copy_from_slice(&source[piece.in_buffer]);
-            self.write_block(index, &block)?;
-        }
+        let (head, rest) = source[..length].split_at(head_length(offset, length));
+        let (blocks, tail) = rest.as_chunks();
+        let blocks_start = offset + head.len() as u64;
+        let tail_start = blocks_start + blocks.as_flattened().len() as u64;
+        write_part(self, offset, head)?;
+        self.write_blocks(block_at(blocks_start), blocks)?;
+        write_part(self, tail_start, tail)?;
         Ok(length)
     }
+}
+
+/// How many of the `length` bytes from `offset` on come before the first block
+/// that starts there or later.
+const fn head_length(offset: u64, length: usize) -> usize {
+    let before_block = (offset.wrapping_neg() % BLOCK_SIZE as u64) as usize;
+    if before_block < length {
+        before_block
+    } else {
+        length
+    }
+}
+
+const fn block_at(offset: u64) -> BlockIndex {
+    BlockIndex(offset / BLOCK_SIZE as u64)
+}
+
+const fn offset_in_block(offset: u64) -> usize {
+    (offset % BLOCK_SIZE as u64) as usize
+}
+
+/// Fills `target` from `offset` on, which is all in one block.
+fn read_part<D: BlockDevice + ?Sized>(
+    device: &D,
+    offset: u64,
+    target: &mut [u8],
+) -> Result<(), Errno> {
+    if target.is_empty() {
+        return Ok(());
+    }
+    let mut block = [0; BLOCK_SIZE];
+    device.read_blocks(block_at(offset), slice::from_mut(&mut block))?;
+    target.copy_from_slice(&block[offset_in_block(offset)..][..target.len()]);
+    Ok(())
+}
+
+/// Stores `source` from `offset` on, which is all in one block.
+fn write_part<D: BlockDevice + ?Sized>(
+    device: &D,
+    offset: u64,
+    source: &[u8],
+) -> Result<(), Errno> {
+    if source.is_empty() {
+        return Ok(());
+    }
+    let mut block = [0; BLOCK_SIZE];
+    device.read_blocks(block_at(offset), slice::from_mut(&mut block))?;
+    block[offset_in_block(offset)..][..source.len()].copy_from_slice(source);
+    device.write_blocks(block_at(offset), slice::from_ref(&block))
 }
 
 /// How many of the `length` bytes from `offset` on come before `end`.
 fn length_before(end: u64, offset: u64, length: usize) -> usize {
     let available = end.saturating_sub(offset);
     usize::try_from(available).map_or(length, |available| available.min(length))
-}
-
-/// The part of a transfer that is in one block.
-pub(crate) struct Piece {
-    /// Which block, counted from the start of what is read or written.
-    pub(crate) index: u64,
-    pub(crate) in_block: Range<usize>,
-    pub(crate) in_buffer: Range<usize>,
-}
-
-/// Splits a transfer of `length` bytes from `offset` on where blocks end.
-pub(crate) fn pieces(offset: u64, length: usize, block_size: usize) -> impl Iterator<Item = Piece> {
-    let mut done = 0;
-    from_fn(move || {
-        if done == length {
-            return None;
-        }
-        let position = offset + done as u64;
-        let start = (position % block_size as u64) as usize;
-        let count = (block_size - start).min(length - done);
-        let in_buffer = done..done + count;
-        done += count;
-        Some(Piece {
-            index: position / block_size as u64,
-            in_block: start..start + count,
-            in_buffer,
-        })
-    })
 }
 
 #[cfg(test)]
@@ -145,13 +172,17 @@ mod tests {
             DISK_BLOCKS as u64
         }
 
-        fn read_block(&self, index: BlockIndex, block: &mut Block) -> Result<(), Errno> {
-            *block = self.0.lock().unwrap()[index.0 as usize];
+        fn read_blocks(&self, first: BlockIndex, blocks: &mut [Block]) -> Result<(), Errno> {
+            let stored = self.0.lock().unwrap();
+            blocks.copy_from_slice(&stored[first.0 as usize..][..blocks.len()]);
+            drop(stored);
             Ok(())
         }
 
-        fn write_block(&self, index: BlockIndex, block: &Block) -> Result<(), Errno> {
-            self.0.lock().unwrap()[index.0 as usize] = *block;
+        fn write_blocks(&self, first: BlockIndex, blocks: &[Block]) -> Result<(), Errno> {
+            let mut stored = self.0.lock().unwrap();
+            stored[first.0 as usize..][..blocks.len()].copy_from_slice(blocks);
+            drop(stored);
             Ok(())
         }
     }
@@ -163,11 +194,11 @@ mod tests {
             DISK_BLOCKS as u64
         }
 
-        fn read_block(&self, _index: BlockIndex, _block: &mut Block) -> Result<(), Errno> {
+        fn read_blocks(&self, _first: BlockIndex, _blocks: &mut [Block]) -> Result<(), Errno> {
             Err(Errno::Io)
         }
 
-        fn write_block(&self, _index: BlockIndex, _block: &Block) -> Result<(), Errno> {
+        fn write_blocks(&self, _first: BlockIndex, _blocks: &[Block]) -> Result<(), Errno> {
             Err(Errno::Io)
         }
     }

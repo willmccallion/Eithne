@@ -3,6 +3,7 @@
 //! An inode points to the first blocks of its file. The last three pointers
 //! lead to blocks full of pointers instead, one, two and three levels deep.
 
+use core::iter::from_fn;
 use core::ops::Range;
 
 use abi::Errno;
@@ -10,7 +11,7 @@ use abi::Errno;
 use super::Ext2;
 use super::inode::{Inode, POINTER_COUNT};
 use super::volume::BlockNumber;
-use crate::block_device::{BLOCK_SIZE, Piece, pieces};
+use crate::block_device::BLOCK_SIZE;
 use crate::fallible::try_zeros;
 
 const POINTER_BYTES: usize = size_of::<u32>();
@@ -21,6 +22,34 @@ const DIRECT_COUNT: usize = POINTER_COUNT - DEPTH_MAX;
 /// The largest file that this kernel writes. Larger ones need a feature that
 /// not every ext2 file system has.
 const WRITTEN_SIZE_MAX: u64 = i32::MAX as u64;
+
+/// The part of a transfer that is in one block.
+struct Piece {
+    /// Which block of the file.
+    index: u64,
+    in_block: Range<usize>,
+    in_buffer: Range<usize>,
+}
+
+/// Splits a transfer of `length` bytes from `offset` on where blocks end.
+fn pieces(offset: u64, length: usize, block_size: usize) -> impl Iterator<Item = Piece> {
+    let mut done = 0;
+    from_fn(move || {
+        if done == length {
+            return None;
+        }
+        let position = offset + done as u64;
+        let start = (position % block_size as u64) as usize;
+        let count = (block_size - start).min(length - done);
+        let in_buffer = done..done + count;
+        done += count;
+        Some(Piece {
+            index: position / block_size as u64,
+            in_block: start..start + count,
+            in_buffer,
+        })
+    })
+}
 
 /// Which pointers lead to a block of a file.
 struct Path {

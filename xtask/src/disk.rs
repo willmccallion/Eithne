@@ -217,15 +217,15 @@ impl BlockDevice for DiskImage {
         self.block_count
     }
 
-    fn read_block(&self, index: BlockIndex, block: &mut Block) -> Result<(), Errno> {
+    fn read_blocks(&self, first: BlockIndex, blocks: &mut [Block]) -> Result<(), Errno> {
         self.file
-            .read_exact_at(block, index.0 * BLOCK_SIZE as u64)
+            .read_exact_at(blocks.as_flattened_mut(), first.0 * BLOCK_SIZE as u64)
             .map_err(|_| Errno::Io)
     }
 
-    fn write_block(&self, index: BlockIndex, block: &Block) -> Result<(), Errno> {
+    fn write_blocks(&self, first: BlockIndex, blocks: &[Block]) -> Result<(), Errno> {
         self.file
-            .write_all_at(block, index.0 * BLOCK_SIZE as u64)
+            .write_all_at(blocks.as_flattened(), first.0 * BLOCK_SIZE as u64)
             .map_err(|_| Errno::Io)
     }
 }

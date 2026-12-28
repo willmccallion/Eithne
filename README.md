@@ -47,7 +47,7 @@ Ctrl-B, let go, then press X. In tmux with its default prefix, press Ctrl-B twic
 
 System calls have the numbers of their Linux equivalents, but not always the same
 arguments; `abi` describes them. There is one CPU, no network, and no filesystem on the
-disk yet.
+disk yet. Memory past the first 512 GiB is not used.
 
 ## How it is divided
 

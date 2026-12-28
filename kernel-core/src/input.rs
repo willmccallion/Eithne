@@ -8,9 +8,9 @@ const CAPACITY: usize = 256;
 const CTRL_C: u8 = 0x03;
 
 /// Holds typed bytes until a program reads them.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct InputBuffer {
-    typed: RingBuffer<CAPACITY>,
+    typed: RingBuffer<[u8; CAPACITY]>,
     is_interrupted: bool,
 }
 
@@ -28,7 +28,7 @@ impl InputBuffer {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            typed: RingBuffer::new(),
+            typed: RingBuffer::new([0; CAPACITY]),
             is_interrupted: false,
         }
     }
@@ -54,6 +54,12 @@ impl InputBuffer {
         }
         let count = self.typed.read(out);
         (count > 0).then_some(Input::Typed(count))
+    }
+}
+
+impl Default for InputBuffer {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

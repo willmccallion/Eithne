@@ -76,7 +76,7 @@ impl<S> Task<S> {
 impl Task<Ready> {
     /// A task that starts with the registers in `first_frame`.
     pub fn new(process: Process, first_frame: TrapFrame) -> Result<Self, Errno> {
-        let stack = TaskStack::allocate().ok_or(Errno::NoMemory)?;
+        let stack = TaskStack::allocate()?;
         let rsp = stack.place_frame(first_frame);
         let body = try_box(TaskBody {
             id: TaskId::next(),

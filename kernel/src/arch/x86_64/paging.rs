@@ -301,7 +301,8 @@ impl AddressSpace {
 
     /// The top-level entries that this process does not share with the kernel.
     fn user_slots(&self) -> impl Iterator<Item = (VirtAddr, Entry<Pml4>)> {
-        // SAFETY: the kernel's table is never changed or freed.
+        // SAFETY: the kernel's top-level table is never freed, and stays as it
+        // is once there are processes.
         let kernel_pml4 = unsafe { PageTable::<Pml4>::at(kernel_cr3()) };
         self.pml4()
             .entries_from(VirtAddr::new(0))
@@ -480,6 +481,38 @@ fn lower_half(table: &PageTable<Pml4>) -> impl Iterator<Item = (VirtAddr, Entry<
     table
         .entries_from(VirtAddr::new(0))
         .take_while(|(start, _)| *start < USER_SPACE_END)
+}
+
+/// Give the kernel a new page at `address`, in every address space.
+///
+/// # Safety
+/// The address must be from `KERNEL_STACKS_START` on, and have no page yet.
+/// Nothing else may add or remove pages there meanwhile, and there must be no
+/// address spaces before the first page, because they copy what leads there.
+pub unsafe fn add_kernel_page(address: VirtAddr) -> Result<(), MapError> {
+    // SAFETY: the caller guarantees that nothing else changes these tables.
+    let pml4 = unsafe { PageTable::<Pml4>::at_mut(kernel_cr3()) };
+    let entry = pml4.page_entry_or_new(address, KERNEL_TABLES)?;
+    let page = frame::alloc_frame().ok_or(MapError::OutOfMemory)?;
+    *entry = Entry::new(page, PagePermissions::READ_WRITE.kernel_flags());
+    Ok(())
+}
+
+/// Take back a page from `add_kernel_page`, if there is one at `address`.
+///
+/// # Safety
+/// Nothing may use the page any more, or add or remove others meanwhile.
+pub unsafe fn remove_kernel_page(address: VirtAddr) {
+    // SAFETY: the caller guarantees that nothing else changes these tables.
+    let pml4 = unsafe { PageTable::<Pml4>::at_mut(kernel_cr3()) };
+    let entry = pml4.page_entry_mut(address);
+    if let Some(entry) = entry.filter(|entry| entry.is_present()) {
+        let page = entry.target();
+        entry.clear();
+        flush_tlb_entry(address);
+        // SAFETY: only this entry led to the page, and nothing uses it.
+        unsafe { frame::release_frame(page) };
+    }
 }
 
 /// Make the direct map go on to `end`, if it does not reach that far.

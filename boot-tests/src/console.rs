@@ -5,6 +5,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::error::BootError;
+
+/// Longest wait for any one piece of output, booting included. Software
+/// emulation on a busy machine is slow.
+const TIME_LIMIT: Duration = Duration::from_mins(2);
+
 /// Printed by the kernel's panic handler.
 const PANIC_MARKER: &str = "KERNEL PANIC";
 
@@ -13,7 +19,7 @@ const PANIC_MESSAGE_TIME: Duration = Duration::from_secs(1);
 
 /// Why the expected text did not appear.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Interruption {
+enum Interruption {
     Panicked,
     TimedOut,
     Stopped,
@@ -48,16 +54,30 @@ impl Console {
         }
     }
 
-    pub fn transcript(&self) -> &str {
-        &self.transcript
+    /// Returns the text printed before the next `expected`, and moves past it.
+    /// The error shows everything that was printed.
+    pub fn wait_for(&mut self, expected: &str) -> Result<String, BootError> {
+        self.read_until(expected, TIME_LIMIT)
+            .map_err(|interruption| self.describe(&interruption, expected))
     }
 
-    /// Returns the text printed before the next `expected`, and moves past it.
-    pub fn read_until(
-        &mut self,
-        expected: &str,
-        time_limit: Duration,
-    ) -> Result<String, Interruption> {
+    fn describe(&self, interruption: &Interruption, expected: &str) -> BootError {
+        let transcript = self.transcript.clone();
+        let expected = expected.to_owned();
+        match interruption {
+            Interruption::Panicked => BootError::Panicked { transcript },
+            Interruption::TimedOut => BootError::TimedOut {
+                expected,
+                transcript,
+            },
+            Interruption::Stopped => BootError::Stopped {
+                expected,
+                transcript,
+            },
+        }
+    }
+
+    fn read_until(&mut self, expected: &str, time_limit: Duration) -> Result<String, Interruption> {
         let deadline = Instant::now() + time_limit;
         loop {
             let unread = &self.transcript[self.consumed..];
@@ -149,7 +169,7 @@ mod tests {
         let mut console = console("KERNEL PANIC: out of\nmemory\n");
         let interruption = console.read_until("prompt", TIME_LIMIT).unwrap_err();
         assert_eq!(interruption, Interruption::Panicked);
-        assert!(console.transcript().ends_with("memory\n"));
+        assert!(console.transcript.ends_with("memory\n"));
     }
 
     #[test]

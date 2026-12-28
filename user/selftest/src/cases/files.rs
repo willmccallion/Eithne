@@ -26,6 +26,7 @@ pub const CASES: &[Case] = cases![
     appended_writes_do_not_overwrite_each_other,
     an_unlinked_file_lasts_until_it_is_closed,
     unlinked_files_free_their_storage,
+    a_file_can_outgrow_any_piece_of_memory,
     a_refused_open_keeps_no_storage,
     directories_cannot_be_opened_for_writing,
     write_only_files_cannot_be_read,
@@ -194,6 +195,22 @@ fn unlinked_files_free_their_storage() -> Result<(), Failure> {
         sys_unlink(c"/tmp/large")?;
     }
     Ok(())
+}
+
+/// The kernel gets at most 4 MiB of memory in one piece.
+fn a_file_can_outgrow_any_piece_of_memory() -> Result<(), Failure> {
+    const ROUNDS: u64 = 80;
+    let path = c"/tmp/huge";
+    let fd = sys_open(path, REPLACE)?;
+    for _ in 0..ROUNDS {
+        write_64_kib(fd)?;
+    }
+    sys_close(fd)?;
+    expect(
+        sys_stat(path)?.size == ROUNDS * (64 << 10),
+        "every byte is counted",
+    )?;
+    Ok(sys_unlink(path)?)
 }
 
 fn a_refused_open_keeps_no_storage() -> Result<(), Failure> {

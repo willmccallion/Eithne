@@ -9,18 +9,19 @@ use libsys::file::{
     sys_unlink, sys_write,
 };
 use libsys::memory::{grow, shrink};
-use libsys::process::{EXIT_FAILURE, spawn, wait_for};
+use libsys::process::{EXIT_FAILURE, EXIT_SUCCESS, spawn, wait_for};
 use libsys::{Errno, OpenFlags, Signal, WaitStatus};
 
 use super::memory::unused_memory;
 use super::processes::exec_write_program;
 use super::{Case, cases};
-use crate::check::{Failure, expect};
+use crate::check::{Failure, expect, failed_with};
 use crate::child::run_in_child;
 
 pub const CASES: &[Case] = cases![
     calls_report_that_memory_ran_out,
     a_refused_exec_leaves_the_program_running,
+    a_refused_fork_leaves_no_files_open,
     the_largest_process_ends_for_one_in_need,
 ];
 
@@ -138,6 +139,23 @@ fn a_refused_exec_leaves_the_program_running() -> Result<(), Failure> {
         EXIT_FAILURE
     })?;
     expect(status == WaitStatus::Exited(0), "exec works in the end")
+}
+
+/// Frees one page at a time until the fork works, so that it also fails when the
+/// child already has the files. The last read returns once nobody has the pipe's
+/// writer any more.
+fn a_refused_fork_leaves_no_files_open() -> Result<(), Failure> {
+    let pipe = sys_pipe()?;
+    let _ = run_in_child(|| {
+        fill_memory();
+        while failed_with(spawn(|| EXIT_SUCCESS), Errno::NoMemory) && free_page().is_ok() {}
+        EXIT_SUCCESS
+    })?;
+    sys_close(pipe.writer)?;
+    expect(
+        sys_read(pipe.reader, &mut [0; 1])? == 0,
+        "the pipe has reached its end",
+    )
 }
 
 fn the_largest_process_ends_for_one_in_need() -> Result<(), Failure> {

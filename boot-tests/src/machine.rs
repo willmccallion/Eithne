@@ -4,10 +4,12 @@ use std::io::{self, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use xtask::{Disk, Image, qemu};
 
-use crate::console::Console;
+use crate::console::{Console, TIME_LIMIT};
 use crate::error::BootError;
 use crate::monitor::Monitor;
 
@@ -19,6 +21,17 @@ const MEMORY: &str = "48M";
 const PROMPT_START: &str = "eithne:";
 const PROMPT_END: &str = "$ ";
 const ENTER: u8 = b'\r';
+
+/// How QEMU lists the registers of a CPU that waits for an interrupt.
+const HALTED: &str = "HLT=1";
+/// What comes before the flags in that list, which are hexadecimal.
+const FLAGS_START: &str = "RFL=";
+const FLAGS_LENGTH: usize = 8;
+/// Set in the flags while interrupts are on.
+const INTERRUPT_FLAG: u32 = 1 << 9;
+
+/// How often to look at the registers while waiting for them to change.
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// A running virtual machine. Dropping it stops QEMU.
 #[derive(Debug)]
@@ -116,6 +129,47 @@ impl Machine {
         self.monitor.run(&format!("sendkey {keys}"))
     }
 
+    /// Sends the CPU the interrupt that tells of broken hardware.
+    ///
+    /// # Errors
+    ///
+    /// Fails if QEMU has stopped.
+    pub fn report_hardware_failure(&mut self) -> Result<(), BootError> {
+        self.monitor.run("nmi")
+    }
+
+    /// Lets the disk transfer one more request, and then only a byte a second.
+    ///
+    /// # Errors
+    ///
+    /// Fails if QEMU has stopped.
+    pub fn stall_disk(&mut self) -> Result<(), BootError> {
+        self.monitor.run("block_set_io_throttle disk0 1 0 0 0 0 0")
+    }
+
+    /// Waits until the CPU is halted with interrupts off, which only a broken
+    /// machine could wake it from.
+    ///
+    /// # Errors
+    ///
+    /// Fails if that takes too long or QEMU has stopped.
+    pub fn wait_until_halted(&mut self) -> Result<(), BootError> {
+        let deadline = Instant::now() + TIME_LIMIT;
+        loop {
+            let registers = self.monitor.query("info registers")?;
+            if registers.contains(HALTED) && !has_interrupts_on(&registers) {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(BootError::TimedOut {
+                    expected: HALTED.to_owned(),
+                    transcript: registers,
+                });
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
     /// Returns what the machine prints before the next `expected`.
     ///
     /// # Errors
@@ -144,6 +198,15 @@ impl Drop for Machine {
         let _ = self.qemu.kill();
         let _ = self.qemu.wait();
     }
+}
+
+/// Whether interrupts are on, which is also the answer if `registers` does not
+/// have the flags.
+fn has_interrupts_on(registers: &str) -> bool {
+    registers
+        .split_once(FLAGS_START)
+        .and_then(|(_, flags)| u32::from_str_radix(flags.get(..FLAGS_LENGTH)?, 16).ok())
+        .is_none_or(|flags| flags & INTERRUPT_FLAG != 0)
 }
 
 /// Returns the test's end and QEMU's end of a new connection.

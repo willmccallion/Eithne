@@ -19,11 +19,17 @@ use crate::mm::layout::{DIRECT_MAP_START, USER_SPACE_END};
 /// The flags of entries that lead to a program's tables.
 const USER_TABLES: EntryFlags = KERNEL_TABLES.with(EntryFlags::USER);
 
-/// What a program may do with a page besides reading it.
+/// What may be done with a page besides reading it.
 #[derive(Debug, Clone, Copy)]
 pub struct PagePermissions {
     pub writable: bool,
     pub executable: bool,
+}
+
+/// Memory that the kernel uses where it is physically.
+pub struct InPlace {
+    pub region: MemoryRegion,
+    pub permissions: PagePermissions,
 }
 
 impl PagePermissions {
@@ -32,10 +38,19 @@ impl PagePermissions {
         executable: false,
     };
 
-    const fn entry_flags(self) -> EntryFlags {
-        let mut flags = EntryFlags::USER;
+    /// The flags of a page that a program gets once it uses it.
+    const fn user_flags(self) -> EntryFlags {
+        self.add_to(EntryFlags::USER, EntryFlags::MAY_WRITE)
+    }
+
+    /// The flags of a page of the kernel.
+    const fn kernel_flags(self) -> EntryFlags {
+        self.add_to(EntryFlags::PRESENT, EntryFlags::WRITABLE)
+    }
+
+    const fn add_to(self, mut flags: EntryFlags, if_writable: EntryFlags) -> EntryFlags {
         if self.writable {
-            flags = flags.with(EntryFlags::MAY_WRITE);
+            flags = flags.with(if_writable);
         }
         if !self.executable {
             flags = flags.with(EntryFlags::NO_EXECUTE);
@@ -171,7 +186,7 @@ impl AddressSpace {
         address: VirtAddr,
         permissions: PagePermissions,
     ) -> Result<(), MapError> {
-        *self.empty_entry(address)? = Entry::new(PhysAddr::new(0), permissions.entry_flags());
+        *self.empty_entry(address)? = Entry::new(PhysAddr::new(0), permissions.user_flags());
         Ok(())
     }
 
@@ -406,18 +421,16 @@ pub unsafe fn add_direct_map() {
     unsafe { load_page_tables(kernel_cr3()) };
 }
 
-/// Drop the mappings that UEFI set up, except for those of `regions`, which
-/// include the kernel's image.
+/// Replace the mappings that UEFI set up by those of `parts`, which include the
+/// kernel's image.
 ///
 /// # Safety
 /// Nothing may use the other mappings, not even for the current stack, and
-/// there must be no tasks yet.
-pub unsafe fn keep_only_in_place<'a>(
-    regions: impl Iterator<Item = &'a MemoryRegion>,
-) -> Result<(), MapError> {
+/// there must be no tasks yet. The permissions must be enough for the kernel.
+pub unsafe fn keep_only_in_place(parts: impl Iterator<Item = InPlace>) -> Result<(), MapError> {
     let mut kept_map = PageTable::<Pml4>::EMPTY;
-    for region in regions {
-        map_in_place(&mut kept_map, region)?;
+    for part in parts {
+        map_in_place(&mut kept_map, &part)?;
     }
 
     // SAFETY: nothing else uses the table before the first task.
@@ -428,20 +441,40 @@ pub unsafe fn keep_only_in_place<'a>(
     // SAFETY: the table is in use already. This makes the CPU forget what it
     // knows of the old mappings.
     unsafe { load_page_tables(kernel_cr3()) };
+    respect_read_only_pages();
     Ok(())
 }
 
-/// Map a region where it is physically.
-fn map_in_place(pml4: &mut PageTable<Pml4>, region: &MemoryRegion) -> Result<(), MapError> {
+fn map_in_place(pml4: &mut PageTable<Pml4>, part: &InPlace) -> Result<(), MapError> {
+    let InPlace {
+        region,
+        permissions,
+    } = part;
     for page in pages(same_address(region.start), same_address(region.end())) {
         let entry = pml4
             .table_or_new(page, KERNEL_TABLES)?
             .table_or_new(page, KERNEL_TABLES)?
             .table_or_new(page, KERNEL_TABLES)?
             .entry_mut(page);
-        *entry = Entry::new(PhysAddr::new(page.as_u64()), KERNEL_TABLES);
+        *entry = Entry::new(PhysAddr::new(page.as_u64()), permissions.kernel_flags());
     }
     Ok(())
+}
+
+/// Make the CPU refuse to write to read-only pages in the kernel too.
+fn respect_read_only_pages() {
+    const WRITE_PROTECT: u64 = 1 << 16;
+    // SAFETY: the kernel writes only to pages that allow it.
+    unsafe {
+        asm!(
+            "mov {cr0}, cr0",
+            "or {cr0}, {WRITE_PROTECT}",
+            "mov cr0, {cr0}",
+            cr0 = out(reg) _,
+            WRITE_PROTECT = const WRITE_PROTECT,
+            options(nostack),
+        );
+    }
 }
 
 const fn same_address(address: PhysAddr) -> VirtAddr {

@@ -21,6 +21,7 @@ pub mod input;
 pub mod keyboard;
 mod little_endian;
 pub mod path;
+pub mod pe;
 pub mod ram_tree;
 pub mod ring_buffer;
 pub mod share_counts;

@@ -15,6 +15,13 @@ pub enum BootError {
     },
     /// The machine could not be set up.
     Setup(TaskError),
+    /// QEMU did not do what the test asked it to.
+    Refused {
+        /// The command for QEMU's monitor.
+        command: String,
+        /// What QEMU said about it.
+        answer: String,
+    },
     /// The kernel panicked.
     Panicked {
         /// Everything the machine printed.
@@ -36,11 +43,23 @@ pub enum BootError {
     },
 }
 
+impl BootError {
+    pub(crate) fn host(attempt: &str, source: io::Error) -> Self {
+        Self::Host {
+            attempt: attempt.to_owned(),
+            source,
+        }
+    }
+}
+
 impl fmt::Display for BootError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Host { attempt, source } => write!(f, "could not {attempt}: {source}"),
             Self::Setup(error) => write!(f, "could not set up the machine: {error}"),
+            Self::Refused { command, answer } => {
+                write!(f, "QEMU answered {command:?} with {answer:?}")
+            }
             Self::Panicked { transcript } => {
                 write!(f, "the kernel panicked; it printed:\n{transcript}")
             }

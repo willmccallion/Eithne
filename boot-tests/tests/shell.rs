@@ -97,6 +97,37 @@ fn ctrl_c_gives_up_the_line_within_an_escape_sequence() -> Result<(), BootError>
 }
 
 #[test]
+fn the_keyboard_types_into_the_shell() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    for (keys, echo) in [
+        ("e", "e"),
+        ("c", "c"),
+        ("h", "h"),
+        ("o", "o"),
+        ("spc", " "),
+        ("shift-a", "A"),
+        ("1", "1"),
+        ("ret", "\n"),
+    ] {
+        machine.press_on_keyboard(keys)?;
+        let _before_echo = machine.read_until(echo)?;
+    }
+    assert_eq!(machine.read_until("\n")?, "A1");
+    Ok(())
+}
+
+#[test]
+fn ctrl_c_on_the_keyboard_gives_up_the_line() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    machine.type_text("echo not this")?;
+    machine.press_on_keyboard("ctrl-c")?;
+    let _given_up_line = machine.read_until("^C\n")?;
+    let _prompt = machine.read_until("$ ")?;
+    assert_eq!(machine.run("echo this")?, "this\n");
+    Ok(())
+}
+
+#[test]
 fn backspace_removes_the_last_character() -> Result<(), BootError> {
     let mut machine = Machine::boot_to_prompt()?;
     machine.type_text("echo onee")?;

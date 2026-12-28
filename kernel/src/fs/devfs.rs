@@ -102,7 +102,8 @@ impl FileSystem for DevFs {
     fn read_directory(&self, directory: NodeId) -> Result<Vec<DirEntry>, Errno> {
         require_directory(directory)?;
         try_collect(device_files().map(|file| {
-            DirEntry::new(file.node.0, file.device.file_type(), file.name).ok_or(Errno::NameTooLong)
+            DirEntry::new(file.node.0, file.device.file_type(), file.name.as_bytes())
+                .ok_or(Errno::NameTooLong)
         }))
     }
 

@@ -282,12 +282,9 @@ impl AddressSpace {
 
     /// The entry of the user page at `address`, if there is one.
     fn user_entry_mut(&mut self, address: VirtAddr) -> Option<&mut Entry<Pt>> {
-        let table = self
-            .pml4_mut()
-            .table_mut(address)?
-            .table_mut(address)?
-            .table_mut(address)?;
-        Some(table.entry_mut(address)).filter(|entry| entry.contains(EntryFlags::USER))
+        self.pml4_mut()
+            .page_entry_mut(address)
+            .filter(|entry| entry.contains(EntryFlags::USER))
     }
 
     /// The unused entry for a user page at `address`, adding tables as needed.
@@ -295,12 +292,7 @@ impl AddressSpace {
         if address >= USER_SPACE_END {
             return Err(MapError::OutsideUserSpace);
         }
-        let entry = self
-            .pml4_mut()
-            .table_or_new(address, USER_TABLES)?
-            .table_or_new(address, USER_TABLES)?
-            .table_or_new(address, USER_TABLES)?
-            .entry_mut(address);
+        let entry = self.pml4_mut().page_entry_or_new(address, USER_TABLES)?;
         if entry.is_used() {
             return Err(MapError::AlreadyMapped);
         }
@@ -456,12 +448,8 @@ fn map_in_place(pml4: &mut PageTable<Pml4>, part: &InPlace) -> Result<(), MapErr
         permissions,
     } = part;
     for page in pages(same_address(region.start), same_address(region.end())) {
-        let entry = pml4
-            .table_or_new(page, KERNEL_TABLES)?
-            .table_or_new(page, KERNEL_TABLES)?
-            .table_or_new(page, KERNEL_TABLES)?
-            .entry_mut(page);
-        *entry = Entry::new(PhysAddr::new(page.as_u64()), permissions.kernel_flags());
+        *pml4.page_entry_or_new(page, KERNEL_TABLES)? =
+            Entry::new(PhysAddr::new(page.as_u64()), permissions.kernel_flags());
     }
     Ok(())
 }

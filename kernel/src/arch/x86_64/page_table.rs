@@ -282,6 +282,31 @@ impl<L: ParentLevel> PageTable<L> {
     }
 }
 
+impl PageTable<Pml4> {
+    /// The entry of the page at `address`, if there are tables down to it.
+    pub fn page_entry_mut(&mut self, address: VirtAddr) -> Option<&mut Entry<Pt>> {
+        let table = self
+            .table_mut(address)?
+            .table_mut(address)?
+            .table_mut(address)?;
+        Some(table.entry_mut(address))
+    }
+
+    /// The entry of the page at `address`. The tables down to it are added as
+    /// needed, and have all of `flags`.
+    pub fn page_entry_or_new(
+        &mut self,
+        address: VirtAddr,
+        flags: EntryFlags,
+    ) -> Result<&mut Entry<Pt>, MapError> {
+        let table = self
+            .table_or_new(address, flags)?
+            .table_or_new(address, flags)?
+            .table_or_new(address, flags)?;
+        Ok(table.entry_mut(address))
+    }
+}
+
 /// Something that a tree consists of.
 pub enum Node {
     /// The entry of a page, with the address that it is for.

@@ -43,7 +43,8 @@ Ctrl-B, let go, then press X. In tmux with its default prefix, press Ctrl-B twic
 - **Memory:** each process has its own page tables, a heap that grows with `brk`, and a
   stack that takes up memory as it is used. After a `fork`, both processes share their
   memory until one writes to it. A fault in a program ends that program, not the kernel.
-- **Shell:** pipelines, `<`, `>` and `>>`, tab completion, and Ctrl+C.
+- **Shell:** pipelines, `<`, `>` and `>>`, and tab completion. Ctrl+C ends all commands of
+  the running line, also those that never read the keyboard.
 
 System calls have the numbers of their Linux equivalents, but not always the same
 arguments; `abi` describes them. There is one CPU, no network, and no filesystem on the

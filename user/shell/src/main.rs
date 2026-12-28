@@ -11,7 +11,7 @@ mod run;
 mod syntax;
 
 use libsys::io::{CLR_CYAN, CLR_RED, CLR_RESET, eprintln, print};
-use libsys::process::{EXIT_FAILURE, EXIT_SUCCESS};
+use libsys::process::{EXIT_FAILURE, EXIT_SUCCESS, sys_setforeground};
 use libsys::program::Arguments;
 use libsys::signal::{call_handler, sys_sigaction};
 use libsys::{Errno, Signal, entry_point};
@@ -20,8 +20,8 @@ use line::read_line;
 use run::run;
 use syntax::parse;
 
-/// Handles Ctrl+C. It interrupts the read that `read_line` waits in, which is
-/// all that has to happen. Programs start with the default action again.
+/// Handles Ctrl+C at the prompt. It interrupts the read that `read_line` waits
+/// in, which is all that has to happen.
 const extern "C" fn give_up_line(_signal: i32) {}
 
 entry_point!(serve_user);
@@ -44,13 +44,18 @@ fn run_lines() -> Result<(), Errno> {
     print(CLR_RESET);
     print(" shell v0.2\n\n");
 
-    while let Some(line) = read_line()? {
+    loop {
+        // Whatever the last line or an earlier shell started, Ctrl+C is for the
+        // prompt again.
+        sys_setforeground(None)?;
+        let Some(line) = read_line()? else {
+            return Ok(());
+        };
         match parse(&line) {
             Ok(commands) => run(&commands),
             Err(error) => print_error(error.message()),
         }
     }
-    Ok(())
 }
 
 fn print_error(message: &str) {

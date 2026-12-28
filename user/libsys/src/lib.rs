@@ -19,8 +19,8 @@ use core::arch::naked_asm;
 use core::panic::PanicInfo;
 
 pub use abi::{
-    DirEntry, Errno, FileType, OpenFlags, Signal, SignalAction, SignalSet, Stat, Syscall,
-    WaitStatus,
+    DirEntry, Errno, FileType, MaskChange, OpenFlags, Signal, SignalAction, SignalSet, Stat,
+    Syscall, WaitStatus,
 };
 
 use file::{STDERR, write_all};

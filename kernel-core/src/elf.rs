@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use abi::Errno;
 
 use crate::fallible::try_collect;
+use crate::little_endian::{read_u16, read_u32, read_u64};
 
 /// The start of every ELF file with 64-bit little-endian fields.
 const IDENTITY: &[u8] = b"\x7FELF\x02\x01";
@@ -211,21 +212,6 @@ fn part(bytes: &[u8], offset: u64, size: u64) -> Option<&[u8]> {
     let start = usize::try_from(offset).ok()?;
     let end = usize::try_from(offset.checked_add(size)?).ok()?;
     bytes.get(start..end)
-}
-
-fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    let field = bytes.get(offset..)?.first_chunk()?;
-    Some(u16::from_le_bytes(*field))
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    let field = bytes.get(offset..)?.first_chunk()?;
-    Some(u32::from_le_bytes(*field))
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> Option<u64> {
-    let field = bytes.get(offset..)?.first_chunk()?;
-    Some(u64::from_le_bytes(*field))
 }
 
 #[cfg(test)]

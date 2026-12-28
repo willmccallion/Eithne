@@ -19,6 +19,7 @@ pub mod fd_table;
 pub mod file_system;
 pub mod input;
 pub mod keyboard;
+mod little_endian;
 pub mod path;
 pub mod ram_tree;
 pub mod ring_buffer;

@@ -2,11 +2,12 @@
 
 use alloc::vec::Vec;
 use core::iter::once;
+use core::ops::Range;
 
 use abi::{DirEntry, Errno, FileType, Stat};
 use kernel_core::block_device::BlockDevice;
 use kernel_core::fallible::try_collect;
-use kernel_core::file_system::{FileSystem, NodeId, NodeKind};
+use kernel_core::file_system::{FileSystem, NodeId, NodeKind, WriteStart};
 
 use crate::console;
 use crate::drivers::virtio;
@@ -112,14 +113,17 @@ impl FileSystem for DevFs {
         }
     }
 
-    fn write_at(&self, node: NodeId, offset: u64, source: &[u8]) -> Result<usize, Errno> {
-        match find_device(node)? {
+    fn write(&self, node: NodeId, start: WriteStart, source: &[u8]) -> Result<Range<u64>, Errno> {
+        let device = find_device(node)?;
+        let offset = start.in_file_of(device.size());
+        let length = match device {
             Device::Console => {
                 console::write(source);
-                Ok(source.len())
+                source.len()
             }
-            Device::Disk(disk) => disk.write_at(offset, source),
-        }
+            Device::Disk(disk) => disk.write_at(offset, source)?,
+        };
+        Ok(offset..offset + length as u64)
     }
 
     /// Devices keep what they store.

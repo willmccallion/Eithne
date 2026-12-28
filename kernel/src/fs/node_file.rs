@@ -1,18 +1,20 @@
 //! Open files that are in a file system.
 
+use core::ops::Range;
+
 use abi::{Errno, FileType, OpenFlags, Stat};
-use kernel_core::file_system::NodeKind;
+use kernel_core::file_system::{NodeKind, WriteStart};
 use kernel_core::path::AbsolutePath;
 
 use super::mount::{Location, create, find};
-use crate::sync::IrqSpinlock;
+use crate::sync::Mutex;
 
 /// An open file or device, or a directory that is open for reading.
 pub struct NodeFile {
     node: HeldNode,
     flags: OpenFlags,
     /// Where the next read or write starts. Devices have no position.
-    position: Option<IrqSpinlock<u64>>,
+    position: Option<Mutex<u64>>,
 }
 
 /// Keeps a node from being deleted.
@@ -54,8 +56,8 @@ impl HeldNode {
         self.0.file_system.read_at(self.0.node, offset, target)
     }
 
-    fn write_at(&self, offset: u64, source: &[u8]) -> Result<usize, Errno> {
-        self.0.file_system.write_at(self.0.node, offset, source)
+    fn write(&self, start: WriteStart, source: &[u8]) -> Result<Range<u64>, Errno> {
+        self.0.file_system.write(self.0.node, start, source)
     }
 }
 
@@ -79,7 +81,7 @@ impl NodeFile {
         if flags.is_writable() && flags.contains(OpenFlags::TRUNCATE) {
             node.truncate()?;
         }
-        let position = (file_type != FileType::CharDevice).then(|| IrqSpinlock::new(0));
+        let position = (file_type != FileType::CharDevice).then(|| Mutex::new(0));
         Ok(Self {
             node,
             flags,
@@ -114,15 +116,17 @@ impl NodeFile {
             return Err(Errno::PermissionDenied);
         }
         let Some(position) = &self.position else {
-            return self.node.write_at(0, source);
+            let written = self.node.write(WriteStart::Offset(0), source)?;
+            return Ok(written.end as usize);
         };
-        // With interrupts off, nobody else can write between the two steps.
         let mut position = position.lock();
-        if self.flags.contains(OpenFlags::APPEND) {
-            *position = self.node.stat()?.size;
-        }
-        let length = self.node.write_at(*position, source)?;
-        *position += length as u64;
-        Ok(length)
+        let start = if self.flags.contains(OpenFlags::APPEND) {
+            WriteStart::End
+        } else {
+            WriteStart::Offset(*position)
+        };
+        let written = self.node.write(start, source)?;
+        *position = written.end;
+        Ok((written.end - written.start) as usize)
     }
 }

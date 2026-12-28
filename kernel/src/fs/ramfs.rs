@@ -1,9 +1,10 @@
 //! The file system in memory.
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use abi::{DirEntry, Errno, Stat};
-use kernel_core::file_system::{FileSystem, NodeId, NodeKind};
+use kernel_core::file_system::{FileSystem, NodeId, NodeKind, WriteStart};
 use kernel_core::ram_tree::RamTree;
 
 use crate::mm::addr::PAGE_SIZE;
@@ -57,14 +58,18 @@ impl FileSystem for RamFs {
         self.tree.lock().read_at(node, offset, target)
     }
 
-    fn write_at(&self, node: NodeId, offset: u64, source: &[u8]) -> Result<usize, Errno> {
+    fn write(&self, node: NodeId, start: WriteStart, source: &[u8]) -> Result<Range<u64>, Errno> {
         let mut tree = self.tree.lock();
-        let end = offset.saturating_add(source.len() as u64);
-        let growth = end.saturating_sub(tree.stat(node)?.size);
+        let size = tree.stat(node)?.size;
+        let offset = start.in_file_of(size);
+        let growth = offset
+            .saturating_add(source.len() as u64)
+            .saturating_sub(size);
         if growth > 0 {
             expect_space_for(growth)?;
         }
-        tree.write_at(node, offset, source)
+        let length = tree.write_at(node, offset, source)?;
+        Ok(offset..offset + length as u64)
     }
 
     fn truncate(&self, node: NodeId) -> Result<(), Errno> {

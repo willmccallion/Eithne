@@ -2,16 +2,11 @@
 
 use std::io::{self, Write};
 use std::process::{Child, ChildStdin, Stdio};
-use std::time::Duration;
 
 use xtask::{Disk, Image, qemu};
 
-use crate::console::{Console, Interruption};
+use crate::console::Console;
 use crate::error::BootError;
-
-/// Longest wait for any one piece of output, booting included. Software
-/// emulation on a busy machine is slow.
-const TIME_LIMIT: Duration = Duration::from_mins(2);
 
 /// The least memory eithne has to run in. The firmware takes most of it and
 /// does not start with much less.
@@ -108,9 +103,7 @@ impl Machine {
     ///
     /// Fails if the kernel panics, QEMU stops, or `expected` takes too long.
     pub fn read_until(&mut self, expected: &str) -> Result<String, BootError> {
-        self.console
-            .read_until(expected, TIME_LIMIT)
-            .map_err(|interruption| self.describe(&interruption, expected))
+        self.console.wait_for(expected)
     }
 
     fn read_to_prompt(&mut self) -> Result<String, BootError> {
@@ -124,22 +117,6 @@ impl Machine {
             .write_all(keys)
             .and_then(|()| self.keyboard.flush())
             .map_err(|source| host_error("type into QEMU", source))
-    }
-
-    fn describe(&self, interruption: &Interruption, expected: &str) -> BootError {
-        let transcript = self.console.transcript().to_owned();
-        let expected = expected.to_owned();
-        match interruption {
-            Interruption::Panicked => BootError::Panicked { transcript },
-            Interruption::TimedOut => BootError::TimedOut {
-                expected,
-                transcript,
-            },
-            Interruption::Stopped => BootError::Stopped {
-                expected,
-                transcript,
-            },
-        }
     }
 }
 

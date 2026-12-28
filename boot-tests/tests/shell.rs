@@ -206,15 +206,45 @@ fn poweroff_stops_the_machine() -> Result<(), BootError> {
 }
 
 #[test]
-fn ctrl_c_is_not_lost_while_a_command_runs() -> Result<(), BootError> {
+fn ctrl_c_is_not_lost_while_the_shell_is_busy() -> Result<(), BootError> {
     let mut machine = Machine::boot_to_prompt()?;
-    machine.type_text("ls")?;
+    machine.type_text("help")?;
     machine.press(ENTER)?;
     let _end_of_line = machine.read_until("\n")?;
     machine.press(CTRL_C)?;
     let _output = machine.read_until("^C\n")?;
     let _prompt = machine.read_until("$ ")?;
     assert_eq!(machine.run("echo this")?, "this\n");
+    Ok(())
+}
+
+/// The disk has so much to print that this would go on for minutes.
+#[test]
+fn ctrl_c_stops_a_program_that_reads_no_keys() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    machine.type_text("cat /dev/disk")?;
+    machine.press(ENTER)?;
+    let _start_of_disk = machine.read_until("\0")?;
+    machine.press(CTRL_C)?;
+    let _rest = machine.read_until("^C\n")?;
+    let _prompt = machine.read_until("$ ")?;
+    assert_eq!(machine.run("echo this")?, "this\n");
+    Ok(())
+}
+
+/// The key arrives while the shell starts the commands, so some of them are not
+/// even programs of their own yet.
+#[test]
+fn ctrl_c_stops_all_commands_of_a_pipeline() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    for _ in 0..20 {
+        machine.type_text("cat /dev/disk | cat | cat > /tmp/copy")?;
+        machine.press(ENTER)?;
+        let _end_of_line = machine.read_until("\n")?;
+        machine.press(CTRL_C)?;
+        assert_eq!(machine.read_until("eithne:")?, "^C\n");
+        let _prompt = machine.read_until("$ ")?;
+    }
     Ok(())
 }
 

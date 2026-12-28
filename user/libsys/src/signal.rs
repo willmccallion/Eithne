@@ -3,7 +3,7 @@
 use core::arch::naked_asm;
 use core::ptr;
 
-use abi::{Errno, Signal, SignalAction, Syscall};
+use abi::{Errno, MaskChange, Signal, SignalAction, SignalSet, Syscall};
 
 use crate::process::Pid;
 use crate::syscall::syscall;
@@ -30,6 +30,17 @@ pub fn sys_sigaction(signal: Signal, action: &SignalAction) -> Result<(), Errno>
     let action = ptr::from_ref(action).expose_provenance();
     // SAFETY: without a third argument, the kernel only reads.
     unsafe { syscall(Syscall::SigAction, [signal.number().into(), action, 0]) }.map(drop)
+}
+
+/// Changes which signals wait until they are unblocked again.
+///
+/// # Errors
+///
+/// Returns the kernel's error.
+pub fn sys_sigprocmask(change: MaskChange, signals: SignalSet) -> Result<(), Errno> {
+    let signals = ptr::from_ref(&signals).expose_provenance();
+    // SAFETY: without a third argument, the kernel only reads.
+    unsafe { syscall(Syscall::SigProcMask, [change.number(), signals, 0]) }.map(drop)
 }
 
 /// The action that calls `handler` with the signal's number.

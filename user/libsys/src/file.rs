@@ -22,6 +22,11 @@ const DIRECTORY_LENGTH_GUESS: usize = 16;
 /// Enough space for most paths.
 const PATH_LENGTH_GUESS: usize = 64;
 
+/// A piece of a file that takes the kernel the least work to move, because it is
+/// in one page of memory and in one block of the disk.
+#[repr(align(4096))]
+struct FilePage([u8; 4096]);
+
 /// The number that a program knows an open file by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fd(pub usize);
@@ -237,9 +242,9 @@ pub fn write_all(fd: Fd, mut source: &[u8]) -> Result<(), Errno> {
 ///
 /// Returns the kernel's error, maybe after copying a part.
 pub fn copy(source: Fd, target: Fd) -> Result<(), Errno> {
-    let mut buffer = [0; 512];
+    let FilePage(buffer) = &mut FilePage([0; _]);
     loop {
-        match sys_read(source, &mut buffer)? {
+        match sys_read(source, buffer)? {
             0 => return Ok(()),
             length => write_all(target, &buffer[..length])?,
         }

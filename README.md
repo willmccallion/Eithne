@@ -93,6 +93,10 @@ blocks of their own. All physical memory is also mapped at `0xFFFF_8000_0000_000
 kernel never follows a pointer from a program: it looks up each page and checks its
 permissions first.
 
+At the addresses where the kernel runs, its code cannot be written to and its data cannot be
+run. Below each of its stacks is a page that is never mapped, so a stack that grows too large
+stops the kernel with a message instead of overwriting other memory.
+
 A program's stack and zeroed data start out as promises in its page tables. The first use
 of such a page is a page fault, or a lookup by the kernel for a system call, and only then
 does the page get memory. The same happens at the first write to a page that processes

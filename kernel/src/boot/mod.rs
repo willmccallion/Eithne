@@ -88,9 +88,7 @@ fn give_up(error: &BootError) -> ! {
 /// What runs on the stack of the firmware.
 fn take_over() -> Result<Infallible, BootError> {
     let machine = Machine::new()?.leave_firmware()?;
-    let stack = TaskStack::allocate()
-        .ok_or(Errno::NoMemory)
-        .map_err(|errno| BootError::Kernel("get a stack", errno))?;
+    let stack = TaskStack::allocate().map_err(|errno| BootError::Kernel("get a stack", errno))?;
     stack.call(start, machine)
 }
 

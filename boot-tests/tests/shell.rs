@@ -58,6 +58,22 @@ fn error_messages_stay_out_of_redirected_output() -> Result<(), BootError> {
 }
 
 #[test]
+fn usage_messages_stay_out_of_redirected_output() -> Result<(), BootError> {
+    let mut machine = Machine::boot_to_prompt()?;
+    for (command, usage) in [
+        ("mkdir", "usage: mkdir <path> ...\n"),
+        ("rm", "usage: rm <path> ...\n"),
+        ("stat", "usage: stat <path> ...\n"),
+        ("write", "usage: write <path> <text> ...\n"),
+        ("kill", "usage: kill <pid> [sig]\n"),
+    ] {
+        assert_eq!(machine.run(&format!("{command} > /tmp/output"))?, usage);
+        assert_eq!(machine.run("cat /tmp/output")?, "");
+    }
+    Ok(())
+}
+
+#[test]
 fn ctrl_c_gives_up_the_line() -> Result<(), BootError> {
     let mut machine = Machine::boot_to_prompt()?;
     machine.type_text("echo not this")?;

@@ -1,19 +1,19 @@
 //! Bytes that wait to be read in the order in which they were written.
 
-/// A queue of up to `CAPACITY` bytes.
+/// A queue of as many bytes as there are in its storage, which is an array or on
+/// the heap.
 #[derive(Debug)]
-pub struct RingBuffer<const CAPACITY: usize> {
-    bytes: [u8; CAPACITY],
+pub struct RingBuffer<Storage> {
+    bytes: Storage,
     start: usize,
     length: usize,
 }
 
-impl<const CAPACITY: usize> RingBuffer<CAPACITY> {
-    /// An empty queue.
-    #[must_use]
-    pub const fn new() -> Self {
+impl<Storage> RingBuffer<Storage> {
+    /// An empty queue, whatever the storage holds.
+    pub const fn new(storage: Storage) -> Self {
         Self {
-            bytes: [0; CAPACITY],
+            bytes: storage,
             start: 0,
             length: 0,
         }
@@ -29,12 +29,15 @@ impl<const CAPACITY: usize> RingBuffer<CAPACITY> {
     pub const fn clear(&mut self) {
         self.length = 0;
     }
+}
 
+impl<Storage: AsRef<[u8]> + AsMut<[u8]>> RingBuffer<Storage> {
     /// Takes in as much of `source` as there is space for, and returns how much.
     pub fn write(&mut self, source: &[u8]) -> usize {
-        let count = source.len().min(CAPACITY - self.length);
+        let bytes = self.bytes.as_mut();
+        let count = source.len().min(bytes.len() - self.length);
         for &byte in &source[..count] {
-            self.bytes[(self.start + self.length) % CAPACITY] = byte;
+            bytes[(self.start + self.length) % bytes.len()] = byte;
             self.length += 1;
         }
         count
@@ -42,19 +45,14 @@ impl<const CAPACITY: usize> RingBuffer<CAPACITY> {
 
     /// Moves as much to `target` as there is and fits, and returns how much.
     pub fn read(&mut self, target: &mut [u8]) -> usize {
+        let bytes = self.bytes.as_ref();
         let count = target.len().min(self.length);
         for byte in &mut target[..count] {
-            *byte = self.bytes[self.start];
-            self.start = (self.start + 1) % CAPACITY;
+            *byte = bytes[self.start];
+            self.start = (self.start + 1) % bytes.len();
         }
         self.length -= count;
         count
-    }
-}
-
-impl<const CAPACITY: usize> Default for RingBuffer<CAPACITY> {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -64,14 +62,14 @@ mod tests {
 
     #[test]
     fn an_empty_buffer_has_nothing_to_read() {
-        let mut buffer = RingBuffer::<4>::new();
+        let mut buffer = RingBuffer::new([0; 4]);
         assert!(buffer.is_empty());
         assert_eq!(buffer.read(&mut [0; 4]), 0);
     }
 
     #[test]
     fn a_short_read_leaves_the_rest() {
-        let mut buffer = RingBuffer::<4>::new();
+        let mut buffer = RingBuffer::new([0; 4]);
         assert_eq!(buffer.write(b"abc"), 3);
         let mut target = [0; 2];
         assert_eq!(buffer.read(&mut target), 2);
@@ -82,7 +80,7 @@ mod tests {
 
     #[test]
     fn bytes_keep_their_order_past_the_end_of_the_storage() {
-        let mut buffer = RingBuffer::<4>::new();
+        let mut buffer = RingBuffer::new([0; 4]);
         assert_eq!(buffer.write(b"xxx"), 3);
         assert_eq!(buffer.read(&mut [0; 3]), 3);
         assert_eq!(buffer.write(b"abc"), 3);
@@ -93,7 +91,7 @@ mod tests {
 
     #[test]
     fn a_full_buffer_takes_no_more() {
-        let mut buffer = RingBuffer::<4>::new();
+        let mut buffer = RingBuffer::new([0; 4]);
         assert_eq!(buffer.write(b"abcdef"), 4);
         assert_eq!(buffer.write(b"g"), 0);
         let mut target = [0; 6];
@@ -103,7 +101,7 @@ mod tests {
 
     #[test]
     fn clearing_drops_what_was_not_read() {
-        let mut buffer = RingBuffer::<4>::new();
+        let mut buffer = RingBuffer::new([0; 4]);
         assert_eq!(buffer.write(b"abc"), 3);
         buffer.clear();
         assert!(buffer.is_empty());

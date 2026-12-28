@@ -2,9 +2,10 @@
 //! other.
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use abi::{Errno, Signal};
-use kernel_core::fallible::try_share;
+use kernel_core::fallible::{try_share, try_zeros};
 use kernel_core::ring_buffer::RingBuffer;
 
 use crate::mm::addr::PAGE_SIZE;
@@ -12,8 +13,8 @@ use crate::process::signal::signal_current;
 use crate::sched::WaitQueue;
 use crate::sync::IrqSpinlock;
 
-/// How many bytes can wait to be read. The rest of a pipe fits on the page too.
-const CAPACITY: usize = PAGE_SIZE - 64;
+/// How many bytes can wait to be read.
+const CAPACITY: usize = PAGE_SIZE;
 
 struct Pipe {
     state: IrqSpinlock<PipeState>,
@@ -22,13 +23,10 @@ struct Pipe {
 }
 
 struct PipeState {
-    unread: RingBuffer<CAPACITY>,
+    unread: RingBuffer<Vec<u8>>,
     has_reader: bool,
     has_writer: bool,
 }
-
-const REFERENCE_COUNTS_SIZE: usize = 2 * size_of::<usize>();
-const _: () = assert!(size_of::<Pipe>() + REFERENCE_COUNTS_SIZE <= PAGE_SIZE);
 
 /// The end of a pipe that is read from.
 ///
@@ -43,7 +41,7 @@ pub struct PipeWriter(Arc<Pipe>);
 pub fn open_pipe() -> Result<(PipeReader, PipeWriter), Errno> {
     let pipe = try_share(Pipe {
         state: IrqSpinlock::new(PipeState {
-            unread: RingBuffer::new(),
+            unread: RingBuffer::new(try_zeros(CAPACITY)?),
             has_reader: true,
             has_writer: true,
         }),

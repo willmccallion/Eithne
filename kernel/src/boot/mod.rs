@@ -175,7 +175,8 @@ impl Machine<OwnMemory> {
 
 impl Machine<DevicesMapped> {
     fn start_devices(self) -> Machine<Running> {
-        init_interrupts();
+        // SAFETY: the machine is in this stage only once.
+        unsafe { init_interrupts() };
         for region in &self.stage.firmware_memory {
             // SAFETY: the kernel has its own stack, page tables and interrupt
             // tables now, so it uses nothing of the firmware's any more.

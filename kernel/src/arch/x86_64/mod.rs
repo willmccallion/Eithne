@@ -14,9 +14,13 @@ pub mod syscall;
 pub mod trap_frame;
 
 /// Handle system calls, exceptions and interrupts from here on.
-pub fn init_interrupts() {
+///
+/// # Safety
+/// This must not have run before.
+pub unsafe fn init_interrupts() {
     gdt::init();
-    idt::init();
+    // SAFETY: the segments are loaded now, and the caller guarantees the rest.
+    unsafe { idt::init() };
     syscall::init();
     interrupts::init();
     serial::enable_interrupt();

@@ -58,7 +58,7 @@ pub trait FileSystem: Sync {
     /// returns how much it stored.
     ///
     /// # Errors
-    /// [`Errno::IsADirectory`], and [`Errno::NoMemory`] without enough space.
+    /// [`Errno::IsADirectory`], [`Errno::NoSpace`] and [`Errno::NoMemory`].
     fn write_at(&self, node: NodeId, offset: u64, source: &[u8]) -> Result<usize, Errno>;
 
     /// Deletes the contents of a file.
@@ -70,8 +70,9 @@ pub trait FileSystem: Sync {
     /// Creates an empty file or directory.
     ///
     /// # Errors
-    /// [`Errno::AlreadyExists`], [`Errno::NameTooLong`], [`Errno::NoMemory`],
-    /// and [`Errno::PermissionDenied`] if the file system never allows it.
+    /// [`Errno::AlreadyExists`], [`Errno::NameTooLong`], [`Errno::NoSpace`],
+    /// [`Errno::NoMemory`], and [`Errno::PermissionDenied`] if the file system
+    /// never allows it.
     fn create(&self, directory: NodeId, name: &str, kind: NodeKind) -> Result<NodeId, Errno>;
 
     /// Removes a file from its directory. It is deleted once nobody holds it.

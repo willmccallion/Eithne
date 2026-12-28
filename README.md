@@ -103,7 +103,9 @@ does the page get memory. The same happens at the first write to a page that pro
 share after a `fork`: the writer gets a copy. A program can therefore run out of memory at
 any write. The kernel then ends the process that uses the most, and the program goes on
 once that has made room. Heap pages get their memory at once, so that `brk` can report that
-there is none left.
+there is none left. Files take memory too, but they leave the last MiB free. When they need
+more, writes fail with `NoSpace`, and there is still room to start a program that deletes
+some.
 
 The kernel itself never relies on an allocation. A system call that needs memory returns
 `NoMemory` when there is none, and blocking, waking or ending a task takes no memory at

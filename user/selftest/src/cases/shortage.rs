@@ -3,13 +3,14 @@
 use core::ffi::CStr;
 use core::hint::black_box;
 use core::mem::MaybeUninit;
+use core::ptr;
 
 use libsys::file::{
-    Fd, OpenFile, sys_chdir, sys_close, sys_dup2, sys_pipe, sys_read, sys_readdir, sys_stat,
-    sys_unlink, sys_write,
+    OpenFile, sys_chdir, sys_close, sys_mkdir, sys_pipe, sys_read, sys_readdir, sys_stat,
+    sys_write, write_all,
 };
 use libsys::memory::{grow, shrink};
-use libsys::process::{EXIT_FAILURE, EXIT_SUCCESS, spawn, wait_for};
+use libsys::process::{EXIT_FAILURE, EXIT_SUCCESS, spawn, sys_exec, wait_for};
 use libsys::{Errno, OpenFlags, Signal, WaitStatus};
 
 use super::memory::unused_memory;
@@ -20,6 +21,7 @@ use crate::child::run_in_child;
 
 pub const CASES: &[Case] = cases![
     calls_report_that_memory_ran_out,
+    files_leave_memory_for_programs,
     a_refused_exec_leaves_the_program_running,
     a_refused_fork_leaves_no_files_open,
     the_largest_process_ends_for_one_in_need,
@@ -27,14 +29,8 @@ pub const CASES: &[Case] = cases![
 
 const PAGE: usize = 4096;
 
-const DIRECTORY: &[u8] = b"/tmp/";
-/// How many digits at the end of a name tell files apart.
-const DIGITS: usize = 6;
-
-/// The kernel keeps memory for each of these sizes apart.
-const NAME_LENGTHS: [usize; 6] = [8, 16, 32, 64, 128, LONGEST_NAME];
-const LONGEST_NAME: usize = 250;
-const PATH_SIZE: usize = DIRECTORY.len() + LONGEST_NAME + 1;
+/// So long that the kernel's copy of the path takes a page of its own.
+const LONG_PATH_LENGTH: usize = 3000;
 
 /// Takes all memory that programs can get.
 fn fill_memory() {
@@ -47,89 +43,77 @@ fn free_page() -> Result<(), Errno> {
     unsafe { shrink(PAGE) }
 }
 
-/// The path of a file whose name has this length.
-fn numbered_path(
-    path: &mut [u8; PATH_SIZE],
-    name_length: usize,
-    number: usize,
-) -> Result<&CStr, Errno> {
-    let end = DIRECTORY.len() + name_length;
-    path.fill(b'0');
-    path[..DIRECTORY.len()].copy_from_slice(DIRECTORY);
-    path[end] = 0;
-    let mut rest = number;
-    for digit in path[end - DIGITS..end].iter_mut().rev() {
-        *digit = b'0' + (rest % 10) as u8;
-        rest /= 10;
-    }
-    CStr::from_bytes_until_nul(path).map_err(|_| Errno::InvalidArgument)
+fn open_root(path: &CStr) -> Result<(), Errno> {
+    OpenFile::open(path, OpenFlags::READ_ONLY).map(drop)
 }
 
-/// Creates files until there is no memory for another one. Returns how many
-/// there may be.
-fn create_files(name_length: usize) -> Result<usize, Errno> {
-    let mut path = [0; PATH_SIZE];
-    let mut count = 0;
-    loop {
-        let path = numbered_path(&mut path, name_length, count)?;
-        count += 1;
-        match OpenFile::open(path, OpenFlags::WRITE_ONLY | OpenFlags::CREATE) {
-            Ok(_) => {}
-            // The file itself can exist even so.
-            Err(Errno::NoMemory) => return Ok(count),
-            Err(errno) => return Err(errno),
-        }
-    }
-}
-
-fn remove_files(name_length: usize, count: usize) -> Result<(), Errno> {
-    let mut path = [0; PATH_SIZE];
-    for number in 0..count {
-        match sys_unlink(numbered_path(&mut path, name_length, number)?) {
-            Ok(()) | Err(Errno::NotFound) => {}
-            Err(errno) => return Err(errno),
-        }
-    }
-    Ok(())
-}
-
-/// Makes each call that the kernel needs memory for, up to the first error.
-fn use_kernel_memory() -> Result<(), Errno> {
-    let far = Fd(100);
-    let _ = sys_stat(c"/tmp/../tmp/.")?;
-    sys_chdir(c"/tmp")?;
-    sys_chdir(c"/")?;
-    let _ = sys_readdir(c"/bin", &mut [const { MaybeUninit::uninit() }; 8])?;
-    let _ = sys_dup2(Fd(1), far)?;
-    sys_close(far)?;
-    let _ = OpenFile::open(c"/tmp", OpenFlags::READ_ONLY)?;
+fn use_pipe(_path: &CStr) -> Result<(), Errno> {
     let pipe = sys_pipe()?;
     sys_close(pipe.reader)?;
     sys_close(pipe.writer)
 }
 
-/// Gives back a page at a time until every call works, so that each of them
-/// fails first.
-fn calls_report_that_memory_ran_out() -> Result<(), Failure> {
-    // The program has all the memory that it needs itself after this.
-    use_kernel_memory()?;
-    remove_files(LONGEST_NAME, 1)?;
+type CallOnRoot = fn(&CStr) -> Result<(), Errno>;
 
-    fill_memory();
-    let mut counts = [0; NAME_LENGTHS.len()];
-    for (count, name_length) in counts.iter_mut().zip(NAME_LENGTHS) {
-        *count = create_files(name_length)?;
+/// Calls that the kernel needs at least a page for. Each one gets the path of
+/// the root directory.
+const HUNGRY_CALLS: [CallOnRoot; 5] = [
+    |path| sys_stat(path).map(drop),
+    sys_chdir,
+    |path| sys_readdir(path, &mut [const { MaybeUninit::uninit() }; 8]).map(drop),
+    open_root,
+    use_pipe,
+];
+
+/// Gives back a page at a time until each call works.
+fn calls_report_that_memory_ran_out() -> Result<(), Failure> {
+    let mut path = [b'/'; LONG_PATH_LENGTH + 1];
+    path[LONG_PATH_LENGTH] = 0;
+    let path = CStr::from_bytes_until_nul(&path).map_err(|_| Errno::InvalidArgument)?;
+    // The program has all the memory that it needs itself after this.
+    for call in HUNGRY_CALLS {
+        call(path)?;
     }
-    let mut failure_count = 0;
-    while let Err(errno) = use_kernel_memory() {
-        expect(errno == Errno::NoMemory, "the calls say what is missing")?;
-        failure_count += 1;
-        free_page()?;
+
+    for call in HUNGRY_CALLS {
+        fill_memory();
+        expect(
+            failed_with(call(path), Errno::NoMemory),
+            "the call says what is missing",
+        )?;
+        while failed_with(call(path), Errno::NoMemory) {
+            free_page()?;
+        }
+        call(path)?;
     }
-    for (count, name_length) in counts.into_iter().zip(NAME_LENGTHS) {
-        remove_files(name_length, count)?;
-    }
-    expect(failure_count > 0, "there was no memory left")
+    Ok(())
+}
+
+/// Fills the machine with a file, which a program can still delete then.
+fn files_leave_memory_for_programs() -> Result<(), Failure> {
+    let path = c"/tmp/full";
+    let file = OpenFile::open(path, OpenFlags::WRITE_ONLY | OpenFlags::CREATE)?;
+    let block = unused_memory();
+    let outcome = loop {
+        if let Err(errno) = write_all(file.fd(), block) {
+            break errno;
+        }
+    };
+    expect(outcome == Errno::NoSpace, "the file system is full")?;
+    expect(
+        failed_with(sys_mkdir(c"/tmp/one-more"), Errno::NoSpace),
+        "there is no space for a name either",
+    )?;
+    drop(file);
+
+    let status = run_in_child(|| {
+        let arguments = [c"/bin/rm".as_ptr(), path.as_ptr(), ptr::null()];
+        let _ = sys_exec(c"/bin/rm", arguments.as_ptr());
+        EXIT_FAILURE
+    })?;
+    expect(status == WaitStatus::Exited(0), "a program can delete it")?;
+    sys_mkdir(c"/tmp/one-more")?;
+    Ok(())
 }
 
 fn a_refused_exec_leaves_the_program_running() -> Result<(), Failure> {

@@ -16,15 +16,16 @@ fn a_panic_stops_the_cpu_for_good() -> Result<(), BootError> {
 
 #[test]
 fn a_disk_that_stops_answering_is_given_up() -> Result<(), BootError> {
-    const FAILURE: &str = "cat: /dev/disk: Io\n";
+    const FAILURE: &str = "shell: cat: Io\n";
     let mut machine = Machine::boot_to_prompt()?;
     machine.stall_disk()?;
-    let first_attempt = machine.run("cat /dev/disk > /tmp/copy")?;
+    let first_attempt = machine.run("cat /dev/console")?;
     assert!(
         first_attempt.starts_with("[disk] no answer"),
         "{first_attempt}"
     );
     assert!(first_attempt.ends_with(FAILURE), "{first_attempt}");
-    assert_eq!(machine.run("cat /dev/disk")?, FAILURE);
+    assert_eq!(machine.run("cat /dev/console")?, FAILURE);
+    assert_eq!(machine.run("echo this")?, "this\n");
     Ok(())
 }

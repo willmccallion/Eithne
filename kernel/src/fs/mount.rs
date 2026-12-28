@@ -3,16 +3,33 @@
 use alloc::vec::Vec;
 
 use abi::{DirEntry, Errno, Stat};
+use kernel_core::block_device::BlockDevice;
+use kernel_core::ext2::MountError;
 use kernel_core::file_system::{FileSystem, NodeId, NodeKind};
 use kernel_core::path::AbsolutePath;
 
 use super::devfs::DevFs;
+use super::diskfs::DiskFs;
 use super::ramfs::RamFs;
+use crate::sync::Once;
 
 static RAM_FS: RamFs = RamFs::new();
+static DISK_FS: Once<DiskFs> = Once::new();
 
-/// The directories that each file system takes the place of, the deepest first.
-static MOUNTS: [(&str, &dyn FileSystem); 2] = [("/dev", &DevFs), ("/", &RAM_FS)];
+/// The directories that file systems outside the disk take the place of.
+static MOUNTS: [(&str, &dyn FileSystem); 2] = [("/dev", &DevFs), ("/tmp", &RAM_FS)];
+
+/// Make the files on `device` available, starting from the root directory.
+pub fn mount_root(device: &'static dyn BlockDevice) -> Result<(), MountError> {
+    let _ = DISK_FS.set(DiskFs::mount(device)?);
+    Ok(())
+}
+
+/// Complete everything on the disk. Nobody can use it as long as what this
+/// returns exists.
+pub fn unmount_root() -> impl Sized {
+    DISK_FS.get().map(DiskFs::unmount)
+}
 
 /// A file or directory in one of the file systems.
 #[derive(Clone, Copy)]
@@ -23,9 +40,11 @@ pub struct Location {
 
 /// Find what `path` leads to.
 pub fn find(path: &AbsolutePath) -> Result<Location, Errno> {
+    let on_disk = DISK_FS.get().map(|disk| ("/", disk as &dyn FileSystem));
     let (file_system, mut names) = MOUNTS
-        .iter()
-        .find_map(|&(mount, file_system)| Some((file_system, path.components_below(mount)?)))
+        .into_iter()
+        .chain(on_disk)
+        .find_map(|(mount, file_system)| Some((file_system, path.components_below(mount)?)))
         .ok_or(Errno::NotFound)?;
     let node = names.try_fold(file_system.root(), |directory, name| {
         file_system.lookup(directory, name)

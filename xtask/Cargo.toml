@@ -10,5 +10,9 @@ keywords = ["kernel", "qemu", "build"]
 categories = ["development-tools::build-utils"]
 publish = false
 
+[dependencies]
+abi = { path = "../abi" }
+kernel-core = { path = "../kernel-core" }
+
 [lints]
 workspace = true

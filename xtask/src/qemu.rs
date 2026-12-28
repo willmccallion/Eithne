@@ -1,7 +1,7 @@
 //! The machine that eithne boots on.
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::error::TaskError;
@@ -30,35 +30,31 @@ impl Image {
         }
     }
 
-    /// The directory that QEMU presents as the boot disk.
-    pub(crate) fn directory(self) -> PathBuf {
+    /// Where the disk for tests is, which each build creates anew.
+    #[must_use]
+    pub fn disk(self) -> PathBuf {
         build_directory().join(match self {
-            Self::Shell => "esp",
-            Self::SelfTest => "esp-selftest",
+            Self::Shell => "test-shell.img",
+            Self::SelfTest => "test-selftest.img",
         })
     }
 }
 
-/// What happens to the changes that a machine makes to its disks.
+/// The directory that QEMU presents as the disk with the kernel.
+pub fn boot_directory() -> PathBuf {
+    build_directory().join("esp")
+}
+
+/// What happens to the changes that a machine makes to its disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Disk {
+pub enum Changes {
     /// They are there at the next boot.
     Kept,
-    /// They are gone when the machine stops, so machines can run side by side.
+    /// They are gone when the machine stops, so machines can share a disk.
     Discarded,
 }
 
-impl Disk {
-    pub(crate) const ALL: [Self; 2] = [Self::Kept, Self::Discarded];
-
-    /// The data disk. QEMU locks it, so the two kinds have one each.
-    pub(crate) fn data_image(self) -> PathBuf {
-        build_directory().join(match self {
-            Self::Kept => "disk.img",
-            Self::Discarded => "test-disk.img",
-        })
-    }
-
+impl Changes {
     /// Whether QEMU keeps changes in a temporary file of its own.
     const fn snapshot(self) -> &'static str {
         match self {
@@ -66,31 +62,23 @@ impl Disk {
             Self::Discarded => "on",
         }
     }
-
-    /// How QEMU opens the directory with the boot files.
-    const fn directory_access(self) -> &'static str {
-        match self {
-            Self::Kept => "fat:rw",
-            Self::Discarded => "fat",
-        }
-    }
 }
 
-/// A command that boots `image`. The caller chooses how to show the console.
+/// A command that boots with the files on `disk`. The caller chooses how to show
+/// the console.
 ///
 /// # Errors
 ///
 /// Fails if the environment does not say where the firmware is.
-pub fn qemu(image: Image, disk: Disk) -> Result<Command, TaskError> {
-    let snapshot = disk.snapshot();
+pub fn qemu(disk: &Path, changes: Changes) -> Result<Command, TaskError> {
     let boot_drive = format!(
-        "format=raw,snapshot={snapshot},file={}:{}",
-        disk.directory_access(),
-        image.directory().display()
+        "format=raw,snapshot=on,file=fat:{}",
+        boot_directory().display()
     );
     let data_drive = format!(
-        "format=raw,snapshot={snapshot},if=none,id=disk0,file={}",
-        disk.data_image().display()
+        "format=raw,snapshot={},if=none,id=disk0,file={}",
+        changes.snapshot(),
+        disk.display()
     );
 
     let mut command = Command::new("qemu-system-x86_64");

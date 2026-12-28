@@ -153,7 +153,8 @@ fn change_path(call: Syscall, path: &CStr) -> Result<(), Errno> {
     unsafe { syscall(call, [path.as_ptr().expose_provenance(), 0, 0]) }.map(drop)
 }
 
-/// Lists the directory at `path` in `buffer`, as far as the entries fit.
+/// Lists the directory at `path` in `buffer`, as far as the entries fit. Their
+/// order depends on the file system.
 ///
 /// # Errors
 ///
@@ -174,7 +175,7 @@ pub fn sys_readdir<'a>(
     Ok(unsafe { buffer[..count].assume_init_ref() })
 }
 
-/// Lists everything in the directory at `path`.
+/// Lists everything in the directory at `path`, sorted by name.
 ///
 /// # Errors
 ///
@@ -186,6 +187,7 @@ pub fn read_directory(path: &CStr) -> Result<Vec<DirEntry>, Errno> {
         if count < entries.capacity() {
             // SAFETY: the kernel filled in the first `count` entries.
             unsafe { entries.set_len(count) };
+            entries.sort_unstable_by(|one, other| one.name().cmp(other.name()));
             return Ok(entries);
         }
         entries.reserve(2 * count);

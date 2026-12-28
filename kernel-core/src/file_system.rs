@@ -61,7 +61,7 @@ pub trait FileSystem: Sync {
     /// [`Errno::NotFound`].
     fn stat(&self, node: NodeId) -> Result<Stat, Errno>;
 
-    /// Lists a directory.
+    /// Lists a directory, in any order.
     ///
     /// # Errors
     /// [`Errno::NotFound`], [`Errno::NotADirectory`] and [`Errno::NoMemory`].

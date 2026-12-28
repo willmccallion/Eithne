@@ -40,5 +40,7 @@ const fn type_name(file_type: FileType) -> &'static str {
         FileType::CharDevice => "cdev",
         FileType::BlockDevice => "bdev",
         FileType::Pipe => "fifo",
+        FileType::Symlink => "link",
+        FileType::Socket => "sock",
     }
 }

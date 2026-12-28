@@ -89,7 +89,7 @@ impl RamTree {
         let entries = self.node(directory)?.entries()?;
         try_collect(entries.iter().map(|entry| {
             let file_type = self.node(entry.node)?.file_type();
-            DirEntry::new(entry.node.0, file_type, &entry.name).ok_or(Errno::NameTooLong)
+            DirEntry::new(entry.node.0, file_type, entry.name.as_bytes()).ok_or(Errno::NameTooLong)
         }))
     }
 

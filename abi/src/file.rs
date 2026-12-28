@@ -83,6 +83,10 @@ numbered_enum! {
         BlockDevice = 6,
         /// A regular file.
         Regular = 8,
+        /// A symbolic link. The kernel does not follow it.
+        Symlink = 10,
+        /// A socket.
+        Socket = 12,
     }
 }
 
@@ -131,11 +135,9 @@ const _: () = assert!(size_of::<Stat>() == 24);
 impl DirEntry {
     /// An entry called `name`, or `None` if the name is longer than [`NAME_MAX`].
     #[must_use]
-    pub fn new(inode: u64, file_type: FileType, name: &str) -> Option<Self> {
+    pub fn new(inode: u64, file_type: FileType, name: &[u8]) -> Option<Self> {
         let mut name_bytes = [0; NAME_MAX];
-        name_bytes
-            .get_mut(..name.len())?
-            .copy_from_slice(name.as_bytes());
+        name_bytes.get_mut(..name.len())?.copy_from_slice(name);
         Some(Self {
             inode,
             file_type,
@@ -198,14 +200,13 @@ mod tests {
     #[test]
     fn entry_keeps_the_longest_allowed_name() {
         let name = [b'n'; NAME_MAX];
-        let entry = DirEntry::new(1, FileType::Regular, str::from_utf8(&name).unwrap()).unwrap();
+        let entry = DirEntry::new(1, FileType::Regular, &name).unwrap();
         assert_eq!(entry.name(), name);
     }
 
     #[test]
     fn entry_rejects_a_name_that_is_too_long() {
         let name = [b'n'; NAME_MAX + 1];
-        let entry = DirEntry::new(1, FileType::Regular, str::from_utf8(&name).unwrap());
-        assert!(entry.is_none());
+        assert!(DirEntry::new(1, FileType::Regular, &name).is_none());
     }
 }

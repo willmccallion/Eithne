@@ -3,7 +3,7 @@
 use std::env;
 use std::process::ExitCode;
 
-use xtask::{Disk, Image, TaskError, build_images, check, qemu, run, run_boot_tests};
+use xtask::{Changes, TaskError, build_images, build_kept_disk, check, qemu, run, run_boot_tests};
 
 const USAGE: &str = "\
 usage: cargo run --release [-- <task>]
@@ -38,12 +38,12 @@ fn main() -> ExitCode {
 }
 
 fn boot_in_terminal() -> Result<(), TaskError> {
-    build_images()?;
+    let disk = build_kept_disk()?;
     println!("To quit QEMU, press Ctrl-B and then X.");
-    run(qemu(Image::Shell, Disk::Kept)?.args(["-nographic", "-echr", QEMU_ESCAPE]))
+    run(qemu(disk.path(), Changes::Kept)?.args(["-nographic", "-echr", QEMU_ESCAPE]))
 }
 
 fn boot_in_window() -> Result<(), TaskError> {
-    build_images()?;
-    run(qemu(Image::Shell, Disk::Kept)?.args(["-serial", "stdio", "-vga", "std"]))
+    let disk = build_kept_disk()?;
+    run(qemu(disk.path(), Changes::Kept)?.args(["-serial", "stdio", "-vga", "std"]))
 }

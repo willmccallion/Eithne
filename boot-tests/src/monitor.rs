@@ -9,6 +9,12 @@ use crate::error::BootError;
 /// QEMU accepts no other command before this one.
 const FINISH_GREETING: &str = r#"{"execute":"qmp_capabilities"}"#;
 
+const QUERY_DISKS: &str = r#"{"execute":"query-blockstats"}"#;
+
+/// What QEMU puts around a list that it answers with.
+const LIST_START: &str = r#"{"return": ["#;
+const LIST_END: &str = "]}\n";
+
 /// What QEMU puts around the output of a command.
 const OUTPUT_START: &str = r#"{"return": ""#;
 const OUTPUT_END: &str = "\"}\n";
@@ -49,6 +55,13 @@ impl Monitor {
         ))?;
         let _events = self.replies.wait_for(OUTPUT_START)?;
         self.replies.wait_for(OUTPUT_END)
+    }
+
+    /// Returns the statistics of all disks, as a JSON list without its brackets.
+    pub fn disk_statistics(&mut self) -> Result<String, BootError> {
+        self.send(QUERY_DISKS)?;
+        let _events = self.replies.wait_for(LIST_START)?;
+        self.replies.wait_for(LIST_END)
     }
 
     fn send(&mut self, request: &str) -> Result<(), BootError> {

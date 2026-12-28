@@ -4,10 +4,12 @@
 //! them.
 
 mod console;
+mod disk;
 mod error;
 mod machine;
 mod monitor;
 
+pub use disk::PrivateDisk;
 pub use error::BootError;
 pub use machine::Machine;
-pub use xtask::Image;
+pub use xtask::{DiskState, Image, check_disk};

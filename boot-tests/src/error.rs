@@ -41,6 +41,11 @@ pub enum BootError {
         /// Everything the machine printed.
         transcript: String,
     },
+    /// The machine went on after `poweroff`.
+    StillOn {
+        /// What it printed instead of stopping.
+        output: String,
+    },
 }
 
 impl BootError {
@@ -74,6 +79,9 @@ impl fmt::Display for BootError {
                 f,
                 "QEMU stopped before {expected:?}; it printed:\n{transcript}"
             ),
+            Self::StillOn { output } => {
+                write!(f, "the machine went on after poweroff, with:\n{output}")
+            }
         }
     }
 }

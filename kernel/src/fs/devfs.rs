@@ -116,15 +116,13 @@ impl FileSystem for DevFs {
 
     fn write(&self, node: NodeId, start: WriteStart, source: &[u8]) -> Result<Range<u64>, Errno> {
         let device = find_device(node)?;
+        match device {
+            Device::Console => console::write(source),
+            // It would damage the files on it.
+            Device::Disk(_) => return Err(Errno::PermissionDenied),
+        }
         let offset = start.in_file_of(device.size());
-        let length = match device {
-            Device::Console => {
-                console::write(source);
-                source.len()
-            }
-            Device::Disk(disk) => disk.write_at(offset, source)?,
-        };
-        Ok(offset..offset + length as u64)
+        Ok(offset..offset + source.len() as u64)
     }
 
     /// Devices keep what they store.

@@ -2,23 +2,24 @@
 
 use std::env;
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::iter::once;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::disk::{KeptDisk, Program, create_disk};
 use crate::error::TaskError;
-use crate::qemu::{Disk, Image, firmware};
+use crate::qemu::{Image, boot_directory, firmware};
 use crate::{build_directory, run, workspace};
 
 const KERNEL_TARGET: &str = "x86_64-unknown-uefi";
 const PROGRAM_TARGET: &str = "x86_64-unknown-none";
 
-/// The programs in `/bin`.
+/// What the kernel calls the program that it starts.
+const FIRST_PROGRAM: &str = "init";
+/// The other programs in `/bin`.
 const COMMANDS: [&str; 8] = [
     "cat", "ls", "mkdir", "poweroff", "rm", "shell", "stat", "write",
 ];
-
-const DATA_DISK_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Which part of eithne a cargo command is for.
 #[derive(Clone, Copy)]
@@ -81,35 +82,54 @@ pub fn build_images() -> Result<(), TaskError> {
     let _ = firmware()?;
     run(&mut Part::Kernel.cargo("build"))?;
     run(&mut Part::Programs.cargo("build"))?;
+    // Another task may be at it too.
+    let _until_done = lock_images()?;
+    copy(
+        &kernel_file(),
+        &boot_directory().join("EFI/BOOT/BOOTX64.EFI"),
+    )?;
     for image in Image::ALL {
-        fill_boot_directory(image)?;
-    }
-    for disk in Disk::ALL {
-        create_data_disk(&disk.data_image())?;
+        create_disk(&image.disk(), &programs(image))?;
     }
     Ok(())
+}
+
+/// Builds what [`build_images`] does, and gives the kept disk the new programs.
+///
+/// # Errors
+///
+/// Fails if the build does, or if the disk is in use or damaged.
+pub fn build_kept_disk() -> Result<KeptDisk, TaskError> {
+    build_images()?;
+    KeptDisk::prepare(&programs(Image::Shell))
 }
 
 pub fn kernel_file() -> PathBuf {
     Part::Kernel.output("eithne.efi")
 }
 
-/// Puts the files where the firmware and the kernel look for them.
-fn fill_boot_directory(image: Image) -> Result<(), TaskError> {
-    let firmware_files = image.directory().join("EFI/BOOT");
-    let programs = image.directory().join("EFI/eithne");
-    copy(&kernel_file(), &firmware_files.join("BOOTX64.EFI"))?;
-    copy(
-        &Part::Programs.output(image.program()),
-        &programs.join("init"),
-    )?;
-    for command in COMMANDS {
-        copy(
-            &Part::Programs.output(command),
-            &programs.join("bin").join(command),
-        )?;
-    }
-    Ok(())
+/// Waits until no other task puts images together. The next one waits until the
+/// returned file is closed.
+fn lock_images() -> Result<File, TaskError> {
+    let path = build_directory().join("images.lock");
+    let lock = File::create(&path).and_then(|file| {
+        file.lock()?;
+        Ok(file)
+    });
+    lock.map_err(|source| TaskError::host(format!("lock {}", path.display()), source))
+}
+
+/// The programs on the disk that `image` boots with.
+fn programs(image: Image) -> Vec<Program> {
+    let first = Program {
+        name: FIRST_PROGRAM,
+        file: Part::Programs.output(image.program()),
+    };
+    let commands = COMMANDS.map(|name| Program {
+        name,
+        file: Part::Programs.output(name),
+    });
+    once(first).chain(commands).collect()
 }
 
 fn copy(from: &Path, to: &Path) -> Result<(), TaskError> {
@@ -121,14 +141,4 @@ fn copy(from: &Path, to: &Path) -> Result<(), TaskError> {
             let attempt = format!("copy {} to {}", from.display(), to.display());
             TaskError::host(attempt, source)
         })
-}
-
-/// Creates an empty disk, unless there is one already.
-fn create_data_disk(path: &Path) -> Result<(), TaskError> {
-    match File::create_new(path).and_then(|disk| disk.set_len(DATA_DISK_BYTES)) {
-        Err(error) if error.kind() != ErrorKind::AlreadyExists => {
-            Err(TaskError::host(format!("create {}", path.display()), error))
-        }
-        Ok(()) | Err(_) => Ok(()),
-    }
 }

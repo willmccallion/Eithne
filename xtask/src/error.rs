@@ -1,7 +1,10 @@
 use std::error::Error;
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 use std::process::ExitStatus;
+
+use kernel_core::ext2::MountError;
 
 /// Why a task could not be completed.
 #[derive(Debug)]
@@ -32,6 +35,23 @@ pub enum TaskError {
         /// How large it may be.
         limit_bytes: u64,
     },
+    /// Another task uses the disk.
+    DiskInUse {
+        /// Where the disk is.
+        path: PathBuf,
+    },
+    /// The disk needs more than a simple repair.
+    DamagedDisk {
+        /// Where the disk is.
+        path: PathBuf,
+    },
+    /// The files on a disk could not be changed.
+    Disk {
+        /// What was being done.
+        attempt: String,
+        /// Why it failed.
+        reason: MountError,
+    },
 }
 
 impl TaskError {
@@ -57,6 +77,18 @@ impl fmt::Display for TaskError {
                 "the kernel has {size_bytes} bytes, {} more than it may",
                 size_bytes - limit_bytes
             ),
+            Self::DiskInUse { path } => write!(
+                f,
+                "{} is in use; turn off the machine that uses it",
+                path.display()
+            ),
+            Self::DamagedDisk { path } => write!(
+                f,
+                "{0} is damaged or not a disk of eithne; repair it with `e2fsck {0}`, or move it \
+                 away to get a new one",
+                path.display()
+            ),
+            Self::Disk { attempt, reason } => write!(f, "could not {attempt}: {reason:?}"),
         }
     }
 }

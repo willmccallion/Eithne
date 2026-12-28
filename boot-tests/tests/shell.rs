@@ -14,7 +14,10 @@ const WELCOME: &str = "eithne shell v0.2\n\n";
 #[test]
 fn ls_lists_the_root_directory() -> Result<(), BootError> {
     let mut machine = Machine::boot_to_prompt()?;
-    assert_eq!(machine.run("ls")?, "bin/\ndev/\netc/\nhome/\ntmp/\nvar/\n");
+    assert_eq!(
+        machine.run("ls")?,
+        "bin/\ndev/\netc/\nhome/\nlost+found/\ntmp/\nvar/\n"
+    );
     Ok(())
 }
 
@@ -196,13 +199,7 @@ fn a_missing_shell_is_explained() -> Result<(), BootError> {
 
 #[test]
 fn poweroff_stops_the_machine() -> Result<(), BootError> {
-    let mut machine = Machine::boot_to_prompt()?;
-    let outcome = machine.run("poweroff");
-    assert!(
-        matches!(outcome, Err(BootError::Stopped { .. })),
-        "{outcome:?}"
-    );
-    Ok(())
+    Machine::boot_to_prompt()?.turn_off()
 }
 
 #[test]

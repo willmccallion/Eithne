@@ -7,7 +7,7 @@ use crate::error::TaskError;
 use crate::run;
 
 /// Lower this when the kernel shrinks. Raise it only for code worth the space.
-const KERNEL_MAX_BYTES: u64 = 98_304;
+const KERNEL_MAX_BYTES: u64 = 115_712;
 
 /// Checks formatting, lints, host tests and the size of the kernel.
 ///

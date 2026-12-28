@@ -5,15 +5,14 @@
 
 mod error;
 mod image;
-mod programs;
 mod screen;
 
 use alloc::vec::Vec;
 use core::convert::Infallible;
 
 use abi::Errno;
+use kernel_core::block_device::BlockDevice;
 use kernel_core::fallible::try_collect;
-use kernel_core::file_system::NodeKind;
 use kernel_core::path::AbsolutePath;
 use uefi::boot::{MemoryType, exit_boot_services};
 use uefi::{Status, entry};
@@ -24,19 +23,19 @@ use crate::arch::{init_interrupts, paging, serial};
 use crate::drivers::fb::FramebufferInfo;
 use crate::drivers::pci::PciAddress;
 use crate::drivers::{fb, pci, virtio};
+use crate::fs::mount_root;
 use crate::mm::addr::{MemoryRegion, PhysAddr};
 use crate::mm::frame;
 use crate::mm::memory_map::{firmware_regions, runtime_regions};
 use crate::sched::stack::TaskStack;
-use crate::{fs, println, process, sched};
+use crate::{println, process, sched};
 
 use error::BootError;
 use image::Image;
-use programs::{BootPrograms, FIRST_PROGRAM};
 use screen::find_framebuffer;
 
-/// The directories that programs expect.
-const DIRECTORIES: [&str; 6] = ["/bin", "/dev", "/etc", "/home", "/tmp", "/var"];
+/// The program to run first.
+const FIRST_PROGRAM: &str = "/bin/init";
 
 /// The firmware does not say where its code ends and its variables start.
 const FIRMWARE_PERMISSIONS: PagePermissions = PagePermissions {
@@ -46,7 +45,6 @@ const FIRMWARE_PERMISSIONS: PagePermissions = PagePermissions {
 
 /// The machine while the kernel starts.
 struct Machine<Stage> {
-    programs: BootPrograms,
     framebuffer: Option<FramebufferInfo>,
     stage: Stage,
 }
@@ -72,7 +70,9 @@ struct DevicesMapped {
 }
 
 /// Devices work, and interrupts have handlers.
-struct Running;
+struct Running {
+    disk: Option<&'static dyn BlockDevice>,
+}
 
 #[entry]
 fn main() -> Status {
@@ -102,8 +102,6 @@ impl Machine<Firmware> {
         serial::init();
         println!("[boot] eithne");
         Ok(Self {
-            programs: BootPrograms::read()
-                .map_err(|error| BootError::Firmware("open the boot disk", error))?,
             framebuffer: find_framebuffer(),
             stage: Firmware {
                 image: Image::find()
@@ -186,19 +184,16 @@ impl Machine<DevicesMapped> {
             // it in the direct map.
             unsafe { fb::init(info) };
         }
-        self.advance(|_| Running)
+        self.advance(|_| Running {
+            disk: virtio::disk(),
+        })
     }
 }
 
 impl Machine<Running> {
     fn run_first_program(self) -> Result<Infallible, BootError> {
-        for path in DIRECTORIES {
-            AbsolutePath::root()
-                .join(path)
-                .and_then(|path| fs::create(&path, NodeKind::Directory))
-                .map_err(|errno| BootError::Kernel("create the directories", errno))?;
-        }
-        self.programs.into_files();
+        let disk = self.stage.disk.ok_or(BootError::NoDisk)?;
+        mount_root(disk).map_err(BootError::Disk)?;
         let _first_task = AbsolutePath::root()
             .join(FIRST_PROGRAM)
             .and_then(|path| process::start_first(&path))
@@ -214,7 +209,6 @@ impl Machine<Running> {
 impl<Stage> Machine<Stage> {
     fn advance<Next>(self, next: impl FnOnce(Stage) -> Next) -> Machine<Next> {
         Machine {
-            programs: self.programs,
             framebuffer: self.framebuffer,
             stage: next(self.stage),
         }
